@@ -220,6 +220,10 @@ function extractPayerName(desc: string): string {
   if (m) return m[1].replace(/\s+/g, " ").trim();
   const m2 = cleaned.match(/transferencia\s+de\s+(.+?)\s+desde/i);
   if (m2) return m2[1].replace(/\s+/g, " ").trim();
+  const mCca = cleaned.match(
+    /originador\s+r\s*u\s*t\s*:?\s*[\d.\s-]+[\dkK]\s+(?:nombre|raz[oó]n\s*social)\s*:?\s*([^(]+)/i
+  );
+  if (mCca) return mCca[1].replace(/\s+/g, " ").trim();
   return "";
 }
 
@@ -320,7 +324,7 @@ export function parseWorkbookBuffer(buffer: ArrayBuffer, fileName: string): Pars
       break;
     }
     if (
-      nRow.some((h) => h.includes("UNIDAD")) &&
+      nRow.some((h) => h === "UNIDAD" || h === "UNIDADES" || h === "PROPIEDAD") &&
       nRow.some((h) => h.includes("PROPIETARIO") || h.includes("COPROPIETARIO") || h.includes("CORREO") || h.includes("EMAIL"))
     ) {
       headerIdx = i;
@@ -451,6 +455,7 @@ export function parseWorkbookBuffer(buffer: ArrayBuffer, fileName: string): Pars
     const iMultas = colIdx("MULTAS");
     const iFondoOp = colIdx("FONDO DE OPERACIONES");
     const iFondoRes = colIdx("FONDO DE RESERVA");
+    const iTotal = headersNorm.lastIndexOf("TOTAL");
 
     const payments: PaymentRecord[] = [];
     const periodCounts = new Map<string, number>();
@@ -472,14 +477,17 @@ export function parseWorkbookBuffer(buffer: ArrayBuffer, fileName: string): Pars
       const fondoOperaciones = iFondoOp >= 0 ? parseClNumber(row[iFondoOp]) : 0;
       const fondoReserva = iFondoRes >= 0 ? parseClNumber(row[iFondoRes]) : 0;
 
-      // Sumar cualquier otro fondo adicional desde columna iGastoComun en adelante
+      // Sumar fondos adicionales estrictamente antes de la columna Total (evita duplicar Total)
       let otrosFondos = 0;
-      for (let c = Math.max(5, iGastoComun); c < headers.length; c++) {
-        if (c === iGastoComun || c === iMultas || c === iFondoOp || c === iFondoRes) continue;
+      const limitCol = iTotal >= 0 ? iTotal : headers.length;
+      for (let c = Math.max(5, iGastoComun); c < limitCol; c++) {
+        if (c === iGastoComun || c === iMultas || c === iFondoOp || c === iFondoRes || c === iTotal) continue;
         otrosFondos += parseClNumber(row[c]);
       }
 
-      const totalPagado = gastoComun + multas + fondoOperaciones + fondoReserva + otrosFondos;
+      const rawTotalCol = iTotal >= 0 ? parseClNumber(row[iTotal]) : 0;
+      const summed = gastoComun + multas + fondoOperaciones + fondoReserva + otrosFondos;
+      const totalPagado = rawTotalCol > 0 ? rawTotalCol : summed;
       if (totalPagado <= 0) continue;
 
       payments.push({
@@ -597,6 +605,7 @@ export function parseWorkbookBuffer(buffer: ArrayBuffer, fileName: string): Pars
 
       if (
         descNorm.startsWith("PERIODO") ||
+        descNorm.startsWith("RESUMEN DEL") ||
         descNorm.startsWith("TOTAL CARGOS") ||
         descNorm.startsWith("INFORMACION REFERENCIAL")
       ) {
@@ -703,6 +712,7 @@ export function parseWorkbookBuffer(buffer: ArrayBuffer, fileName: string): Pars
 
   if (detectedType === "DIRECTORIO") {
     const iUnidad = colIdx("UNIDAD", "UNIDADES", "PROPIEDAD");
+    const iRol = colIdx("ROL");
     const iPropNom = colIdx("PROPIETARIO", "COPROPIETARIO", "NOMBRE");
     const iPropRut = colIdx("RUT PROPIETARIO", "RUT");
     const iPropEmail = colIdx("EMAIL PROPIETARIO", "CORREO PROPIETARIO", "EMAIL", "CORREO");
@@ -712,23 +722,55 @@ export function parseWorkbookBuffer(buffer: ArrayBuffer, fileName: string): Pars
     const iArrEmail = colIdx("EMAIL ARRENDATARIO", "CORREO ARRENDATARIO");
     const iArrTel = colIdx("TELEFONO ARRENDATARIO");
 
+    const cleanCell = (v: unknown): string => {
+      const s = String(v ?? "").trim();
+      if (!s || s === "." || s === "-" || s === "--" || s.toUpperCase() === "N/A") return "";
+      return s;
+    };
+
     const directory: ParsedDirectoryEntry[] = [];
     for (const row of dataRows) {
       if (!row) continue;
-      const unitCode = String(row[iUnidad] ?? "").trim();
+      const unitCode = cleanCell(row[iUnidad]);
       if (!unitCode || normalizeText(unitCode) === "TOTALES") continue;
-      directory.push({
-        unitCode,
-        unitNormalized: normalizeUnitCode(unitCode),
-        propietarioNombre: iPropNom >= 0 ? String(row[iPropNom] ?? "").trim() : "",
-        propietarioRut: iPropRut >= 0 ? formatRut(cleanRut(String(row[iPropRut] ?? ""))) : "",
-        propietarioEmail: iPropEmail >= 0 ? String(row[iPropEmail] ?? "").trim() : "",
-        propietarioTelefono: iPropTel >= 0 ? String(row[iPropTel] ?? "").trim() : "",
-        arrendatarioNombre: iArrNom >= 0 ? String(row[iArrNom] ?? "").trim() : "",
-        arrendatarioRut: iArrRut >= 0 ? formatRut(cleanRut(String(row[iArrRut] ?? ""))) : "",
-        arrendatarioEmail: iArrEmail >= 0 ? String(row[iArrEmail] ?? "").trim() : "",
-        arrendatarioTelefono: iArrTel >= 0 ? String(row[iArrTel] ?? "").trim() : "",
-      });
+
+      const nom = iPropNom >= 0 ? cleanCell(row[iPropNom]) : "";
+      const rut = iPropRut >= 0 ? formatRut(cleanRut(cleanCell(row[iPropRut]))) : "";
+      const email = iPropEmail >= 0 ? cleanCell(row[iPropEmail]) : "";
+      const tel = iPropTel >= 0 ? cleanCell(row[iPropTel]) : "";
+
+      if (iRol >= 0) {
+        const rolNorm = normalizeText(String(row[iRol] ?? ""));
+        const isTenant =
+          rolNorm.includes("ARRENDATARIO") ||
+          rolNorm.includes("OCUPANTE") ||
+          rolNorm.includes("RESIDENTE");
+        directory.push({
+          unitCode,
+          unitNormalized: normalizeUnitCode(unitCode),
+          propietarioNombre: isTenant ? "" : nom,
+          propietarioRut: isTenant ? "" : rut,
+          propietarioEmail: isTenant ? "" : email,
+          propietarioTelefono: isTenant ? "" : tel,
+          arrendatarioNombre: isTenant ? nom : "",
+          arrendatarioRut: isTenant ? rut : "",
+          arrendatarioEmail: isTenant ? email : "",
+          arrendatarioTelefono: isTenant ? tel : "",
+        });
+      } else {
+        directory.push({
+          unitCode,
+          unitNormalized: normalizeUnitCode(unitCode),
+          propietarioNombre: nom,
+          propietarioRut: rut,
+          propietarioEmail: email,
+          propietarioTelefono: tel,
+          arrendatarioNombre: iArrNom >= 0 ? cleanCell(row[iArrNom]) : "",
+          arrendatarioRut: iArrRut >= 0 ? formatRut(cleanRut(cleanCell(row[iArrRut]))) : "",
+          arrendatarioEmail: iArrEmail >= 0 ? cleanCell(row[iArrEmail]) : "",
+          arrendatarioTelefono: iArrTel >= 0 ? cleanCell(row[iArrTel]) : "",
+        });
+      }
     }
 
     return {

@@ -198,6 +198,8 @@ export interface PayerDictionaryEntry {
   email: string;
   unitIds: string[];
   unitCodes: string[];
+  matchesCount?: number;
+  source?: "MANUAL" | "HISTORIAL";
   updatedAt: string;
 }
 

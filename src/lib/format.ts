@@ -36,7 +36,7 @@ export function cleanRut(raw: string): string {
     .replace(/\s+/g, "")
     .replace(/\./g, "")
     .toUpperCase();
-  const m = s.match(/^(\d{6,9})-?([\dK])$/);
+  const m = s.match(/^0*(\d{6,9})-?([\dK])$/);
   if (!m) return "";
   return `${m[1]}-${m[2]}`;
 }
@@ -55,7 +55,7 @@ export function formatRut(raw: string): string {
 
 export function extractRutFromText(text: string): string {
   const fixed = String(text || "").replace(/#sharp;/gi, "Ñ");
-  const m = fixed.match(/R\s*U\s*T\s*:?\s*([\d.\s]{6,15}-\s*[\dkK])/i);
+  const m = fixed.match(/R\s*U\s*T\s*:?\s*([\d.\s]{6,15}-?\s*[\dkK])/i);
   if (m) {
     const cleaned = cleanRut(m[1]);
     if (cleaned) return formatRut(cleaned);

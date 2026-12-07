@@ -10,6 +10,7 @@ import {
   Inbox,
   Plus,
   Search,
+  Sparkles,
   Split,
   Trash2,
   Wand2,
@@ -31,9 +32,11 @@ import {
   todayIso,
 } from "@/lib/format";
 import {
+  HistoryTrainingResult,
   learnPayerInDictionary,
   parseUnitsFromText,
   rememberResolvedSignature,
+  trainDictionaryFromHistory,
 } from "@/lib/reconciliation";
 import { buildMassExportRows, downloadMassExportXlsx } from "@/lib/mass-export";
 import { MultiUnitSplitBox } from "@/components/MultiUnitSplitBox";
@@ -49,6 +52,8 @@ export default function ConciliacionPage() {
   const [receiptText, setReceiptText] = useState("");
   const [folioStart, setFolioStart] = useState(2001);
   const [statusFilter, setStatusFilter] = useState<string>("PENDIENTES");
+  const [trainingBanner, setTrainingBanner] = useState<HistoryTrainingResult | null>(null);
+  const [trainingBusy, setTrainingBusy] = useState(false);
 
   const unitMap = useMemo(() => new Map(state.units.map((u) => [u.id, u])), [state.units]);
 
@@ -56,6 +61,13 @@ export default function ConciliacionPage() {
     () => state.bankMovements.filter((m) => !m.splitParentId && m.abono > 0),
     [state.bankMovements]
   );
+
+  const identificationKpi = useMemo(() => {
+    const eligible = activeMovements.filter((m) => m.status !== "NO_GGCC");
+    const identified = eligible.filter((m) => m.status !== "HUERFANO");
+    const pct = eligible.length > 0 ? Math.round((identified.length / eligible.length) * 100) : 0;
+    return { identified: identified.length, total: eligible.length, pct };
+  }, [activeMovements]);
 
   const queues = useMemo(() => {
     const digitar = activeMovements.filter(
@@ -311,6 +323,86 @@ export default function ConciliacionPage() {
     }));
   };
 
+  const singleUnitApprovable = useMemo(
+    () =>
+      queues.aprobar.filter(
+        (m) => m.matchedUnitId && (!m.suggestedUnitIds || m.suggestedUnitIds.length === 1)
+      ),
+    [queues.aprobar]
+  );
+
+  const handleTrainHistory = async () => {
+    setTrainingBusy(true);
+    try {
+      let captured: HistoryTrainingResult | null = null;
+      await updateState((prev) => {
+        const res = trainDictionaryFromHistory(prev);
+        captured = res.stats;
+        return res.nextState;
+      });
+      if (captured) setTrainingBanner(captured);
+    } finally {
+      setTrainingBusy(false);
+    }
+  };
+
+  const handleBulkApproveSingleUnits = async () => {
+    if (singleUnitApprovable.length === 0) return;
+    await updateState((prev) => {
+      let nextDict = [...prev.payerDictionary];
+      let nextResolved = { ...prev.resolvedSignatures };
+      const toApproveIds = new Set<string>();
+      const localUnitMap = new Map(prev.units.map((u) => [u.id, u]));
+
+      for (const m of prev.bankMovements) {
+        if (
+          m.status === "APROBAR_DICCIONARIO" &&
+          m.matchedUnitId &&
+          (!m.suggestedUnitIds || m.suggestedUnitIds.length === 1)
+        ) {
+          const u = localUnitMap.get(m.matchedUnitId);
+          if (!u) continue;
+          toApproveIds.add(m.id);
+          nextDict = learnPayerInDictionary(nextDict, m, [u]);
+          nextResolved = rememberResolvedSignature(
+            nextResolved,
+            m,
+            "DIGITAR_PLATAFORMA",
+            [u],
+            false,
+            `Aprobado masivo -> ${u.codigo}`
+          );
+        }
+      }
+
+      return {
+        ...prev,
+        payerDictionary: nextDict,
+        resolvedSignatures: nextResolved,
+        bankMovements: prev.bankMovements.map((m) => {
+          if (!toApproveIds.has(m.id)) return m;
+          const u = m.matchedUnitId ? localUnitMap.get(m.matchedUnitId) : undefined;
+          return {
+            ...m,
+            status: "DIGITAR_PLATAFORMA",
+            matchedUnitCode: u?.codigo || m.matchedUnitCode,
+            nota: `Aprobado masivo -> ${u?.codigo || ""}`,
+          };
+        }),
+        auditLog: [
+          {
+            id: makeId("aud"),
+            timestamp: new Date().toISOString(),
+            modulo: "Conciliación",
+            accion: "Aprobación Masiva 1-Unidad",
+            detalle: `${toApproveIds.size} transferencias identificadas pasaron a Digitar en Kastor.`,
+          },
+          ...prev.auditLog,
+        ],
+      };
+    });
+  };
+
   const filteredDict = useMemo(() => {
     const q = normalizeText(dictSearch);
     if (!q) return state.payerDictionary;
@@ -319,12 +411,36 @@ export default function ConciliacionPage() {
     );
   }, [dictSearch, state.payerDictionary]);
 
+  const getOriginBadge = (m: BankMovement): { label: string; className: string } | null => {
+    const r = (m.suggestionReason || "").toLowerCase();
+    if (!r) return null;
+    if (r.includes("multipropiedad")) {
+      return { label: "Multipropiedad", className: "bg-purple-100 text-purple-800" };
+    }
+    if (r.includes("histórico") || r.includes("historico") || r.includes("diccionario")) {
+      return { label: "RUT / Diccionario histórico", className: "bg-emerald-100 text-[#003F2D]" };
+    }
+    if (r.includes("unidad detectada") || r.includes("nómina")) {
+      return { label: "Glosa / Nómina", className: "bg-sky-100 text-sky-800" };
+    }
+    if (r.includes("propietario") || r.includes("arrendatario") || r.includes("rut coincide")) {
+      return { label: "Propietario / Arrendatario", className: "bg-indigo-100 text-indigo-800" };
+    }
+    if (r.includes("pista de monto")) {
+      return { label: "Pista monto ±$50", className: "bg-amber-100 text-amber-800" };
+    }
+    return null;
+  };
+
   const renderMovementCard = (m: BankMovement) => {
     const suggestedUnits = (m.suggestedUnitIds || [])
       .map((id) => unitMap.get(id))
       .filter((u): u is UnitRecord => Boolean(u));
     const selectedManualId = manualAssign[m.id] || suggestedUnits[0]?.id || "";
     const selectedManualUnit = unitMap.get(selectedManualId);
+    const originBadge = getOriginBadge(m);
+    const displayUnits =
+      m.matchedUnitCode || suggestedUnits.map((u) => u.codigo).join(" + ");
 
     return (
       <div key={m.id} className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
@@ -360,6 +476,11 @@ export default function ConciliacionPage() {
               >
                 {m.status}
               </span>
+              {originBadge && (
+                <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${originBadge.className}`}>
+                  {originBadge.label}
+                </span>
+              )}
             </div>
 
             <div className="mt-1.5 text-sm font-bold text-slate-900">
@@ -377,8 +498,10 @@ export default function ConciliacionPage() {
             <div className="text-lg font-extrabold text-[#003F2D] tabular-nums">
               {formatClp(m.abono)}
             </div>
-            {m.matchedUnitCode && (
-              <div className="text-xs font-semibold text-slate-600">{m.matchedUnitCode}</div>
+            {displayUnits && (
+              <div className="mt-0.5 inline-block rounded bg-emerald-50 px-2 py-0.5 text-xs font-bold text-[#003F2D]">
+                {displayUnits}
+              </div>
             )}
           </div>
         </div>
@@ -464,10 +587,41 @@ export default function ConciliacionPage() {
             <strong className="tabular-nums">
               {Object.keys(state.resolvedSignatures).length}
             </strong>{" "}
-            firmas recordadas en SQLite).
+            firmas recordadas en memoria permanente).
           </p>
         </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {identificationKpi.total > 0 && (
+            <span className="rounded-full bg-emerald-100 px-3 py-1.5 text-xs font-bold text-[#003F2D] tabular-nums">
+              Identificados: {identificationKpi.identified}/{identificationKpi.total} ({identificationKpi.pct}%)
+            </span>
+          )}
+          <button
+            type="button"
+            disabled={trainingBusy || state.payments.length === 0 || state.bankMovements.length === 0}
+            onClick={() => void handleTrainHistory()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#003F2D] px-3.5 py-2 text-xs font-bold text-white shadow hover:bg-[#012A2D] disabled:bg-slate-300"
+            title="Cruza pagos históricos de Kastor contra tus cartolas BICE para aprender RUTs y multipropiedad automáticamente"
+          >
+            <Sparkles className="h-4 w-4 text-[#00A651]" />
+            {trainingBusy ? "Entrenando..." : "Auto-entrenar desde historial"}
+          </button>
+        </div>
       </div>
+
+      {trainingBanner && (
+        <div className="rounded-xl border border-[#00A651]/40 bg-emerald-50 p-4 text-xs text-[#003F2D]">
+          <strong>Auto-entrenamiento aplicado:</strong> {trainingBanner.totalPaired} de{" "}
+          {trainingBanner.directCreditsAnalyzed} transferencias directas emparejadas (
+          {trainingBanner.pairedExact1to1} 1-a-1 ·{" "}
+          {trainingBanner.pairedMulti2 + trainingBanner.pairedMulti3} multipropiedad).{" "}
+          <strong>{trainingBanner.uniqueRutsLearned} RUTs</strong> y{" "}
+          <strong>{trainingBanner.multiUnitPayersLearned} pagadores multipropiedad</strong> en
+          Diccionario ({trainingBanner.dictionaryTotalAfter} totales). Nuevos resueltos:{" "}
+          <strong>{trainingBanner.movementsNewlyIdentified}</strong>.
+        </div>
+      )}
 
       {/* Tabs */}
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2">
@@ -523,9 +677,21 @@ export default function ConciliacionPage() {
             <div className="space-y-4">
               {queues.aprobar.length > 0 && (
                 <div className="space-y-2.5">
-                  <h2 className="text-sm font-bold text-[#003F2D]">
-                    1. Aprobar en Diccionario / Glosa ({queues.aprobar.length})
-                  </h2>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-sm font-bold text-[#003F2D]">
+                      1. Aprobar en Diccionario / Glosa ({queues.aprobar.length})
+                    </h2>
+                    {singleUnitApprovable.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleBulkApproveSingleUnits()}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#00A651] px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-[#003F2D]"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Aprobar todos los de 1 unidad ({singleUnitApprovable.length})
+                      </button>
+                    )}
+                  </div>
                   {queues.aprobar.map(renderMovementCard)}
                 </div>
               )}

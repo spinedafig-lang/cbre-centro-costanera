@@ -6,11 +6,21 @@ import {
   AlertCircle,
   CheckCircle2,
   FileSpreadsheet,
+  Sparkles,
   UploadCloud,
 } from "lucide-react";
 import { useAppState } from "@/context/AppStateContext";
-import { ParsedWorkbookResult, parseWorkbookBuffer } from "@/lib/excel-parser";
-import { applyParsedWorkbookToState, ReconciliationSummary } from "@/lib/reconciliation";
+import {
+  DetectedSheetType,
+  ParsedWorkbookResult,
+  parseWorkbookBuffer,
+} from "@/lib/excel-parser";
+import {
+  applyParsedWorkbookToState,
+  HistoryTrainingResult,
+  ReconciliationSummary,
+  trainDictionaryFromHistory,
+} from "@/lib/reconciliation";
 import { periodLabel } from "@/lib/format";
 
 interface QueueItem {
@@ -18,6 +28,16 @@ interface QueueItem {
   applied: boolean;
   summary?: ReconciliationSummary;
 }
+
+const APPLY_PRIORITY: Record<DetectedSheetType, number> = {
+  COBRANZA_GGCC: 1,
+  DIRECTORIO: 2,
+  INFORME_PAGOS: 3,
+  MOROSIDAD: 4,
+  EGRESOS: 5,
+  CARTOLA_BANCARIA: 6,
+  DESCONOCIDO: 99,
+};
 
 const TYPE_LABELS: Record<ParsedWorkbookResult["detectedType"], string> = {
   COBRANZA_GGCC: "Planilla Cobranza / Gastos Comunes (Kastor)",
@@ -34,6 +54,7 @@ export default function ImportarPage() {
   const [dragging, setDragging] = useState(false);
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [busy, setBusy] = useState(false);
+  const [trainingStats, setTrainingStats] = useState<HistoryTrainingResult | null>(null);
 
   const handleFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -55,18 +76,49 @@ export default function ImportarPage() {
     setBusy(true);
     try {
       let workingState = state;
-      const updatedQueue: QueueItem[] = [];
-      for (const item of queue) {
-        if (item.applied || item.parsed.detectedType === "DESCONOCIDO") {
-          updatedQueue.push(item);
-          continue;
-        }
+      const summaryByIdx = new Map<number, ReconciliationSummary>();
+      const orderIndices = queue
+        .map((item, idx) => ({ item, idx }))
+        .filter(({ item }) => !item.applied && item.parsed.detectedType !== "DESCONOCIDO")
+        .sort((a, b) => {
+          const pa = APPLY_PRIORITY[a.item.parsed.detectedType];
+          const pb = APPLY_PRIORITY[b.item.parsed.detectedType];
+          if (pa !== pb) return pa - pb;
+          return (a.item.parsed.detectedPeriod || "").localeCompare(
+            b.item.parsed.detectedPeriod || ""
+          );
+        });
+
+      let triggeredLearningType = false;
+      for (const { item, idx } of orderIndices) {
         const { nextState, summary } = applyParsedWorkbookToState(workingState, item.parsed);
         workingState = nextState;
-        updatedQueue.push({ ...item, applied: true, summary });
+        summaryByIdx.set(idx, summary);
+        if (
+          item.parsed.detectedType === "INFORME_PAGOS" ||
+          item.parsed.detectedType === "CARTOLA_BANCARIA" ||
+          item.parsed.detectedType === "DIRECTORIO"
+        ) {
+          triggeredLearningType = true;
+        }
       }
+
+      if (
+        triggeredLearningType &&
+        workingState.payments.length > 0 &&
+        workingState.bankMovements.length > 0
+      ) {
+        const trained = trainDictionaryFromHistory(workingState);
+        workingState = trained.nextState;
+        setTrainingStats(trained.stats);
+      }
+
       await replaceState(workingState);
-      setQueue(updatedQueue);
+      setQueue((prev) =>
+        prev.map((q, idx) =>
+          summaryByIdx.has(idx) ? { ...q, applied: true, summary: summaryByIdx.get(idx) } : q
+        )
+      );
     } finally {
       setBusy(false);
     }
@@ -78,7 +130,19 @@ export default function ImportarPage() {
     setBusy(true);
     try {
       const { nextState, summary } = applyParsedWorkbookToState(state, item.parsed);
-      await replaceState(nextState);
+      let workingState = nextState;
+      if (
+        (item.parsed.detectedType === "INFORME_PAGOS" ||
+          item.parsed.detectedType === "CARTOLA_BANCARIA" ||
+          item.parsed.detectedType === "DIRECTORIO") &&
+        workingState.payments.length > 0 &&
+        workingState.bankMovements.length > 0
+      ) {
+        const trained = trainDictionaryFromHistory(workingState);
+        workingState = trained.nextState;
+        setTrainingStats(trained.stats);
+      }
+      await replaceState(workingState);
       setQueue((prev) =>
         prev.map((q, i) => (i === idx ? { ...q, applied: true, summary } : q))
       );
@@ -91,10 +155,11 @@ export default function ImportarPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Importador Local de Excel / CSV</h1>
+          <h1 className="text-2xl font-bold text-slate-900">Importador Inteligente de Excel / CSV</h1>
           <p className="text-sm text-slate-500">
-            Calibrado para planillas <strong>Kastor</strong> (Cobranza, Informe de Pagos, Morosidad),
-            cartolas <strong>Banco BICE</strong> (~45 días con memoria FIFO), egresos y directorio de copropietarios.
+            Calibrado para planillas <strong>Kastor</strong> (Cobranza, Informe de Pagos, Morosidad, Directorio),
+            cartolas <strong>Banco BICE</strong> y egresos. Al importar en lote, auto-entrena el{" "}
+            <strong>Diccionario Maestro de Pagadores</strong>.
           </p>
         </div>
         {queue.some((q) => !q.applied && q.parsed.detectedType !== "DESCONOCIDO") && (
@@ -102,12 +167,59 @@ export default function ImportarPage() {
             type="button"
             disabled={busy}
             onClick={() => void handleApplyAll()}
-            className="rounded-lg bg-[#00A651] px-4 py-2 text-sm font-bold text-white shadow hover:bg-[#003F2D]"
+            className="rounded-lg bg-[#00A651] px-4 py-2 text-sm font-bold text-white shadow hover:bg-[#003F2D] disabled:bg-slate-300"
           >
-            Aplicar todos a SQLite
+            {busy ? "Procesando y entrenando..." : "Importar todos y auto-entrenar diccionario"}
           </button>
         )}
       </div>
+
+      {/* Tip para Auto-Entrenamiento Histórico */}
+      <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-xs text-[#003F2D]">
+        <div className="flex items-start gap-2.5">
+          <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[#00A651]" />
+          <div>
+            <strong>Tip · Auto-entrenamiento en 1 paso:</strong> Arrastra juntos{" "}
+            <code>Cobranza_Gastos.xls</code>, <code>todos-los-registros_*.xlsx</code>,{" "}
+            <code>Informe_pagos_excel_*.xls</code> y tus cartolas históricas del <strong>Banco BICE</strong>.
+            La app ordenará la carga automáticamente y cruzará pagos históricos vs transferencias para
+            aprender ~120+ RUTs y pagadores multipropiedad en tu base privada.
+          </div>
+        </div>
+      </div>
+
+      {trainingStats && (
+        <div className="rounded-xl border border-[#00A651]/40 bg-emerald-50 p-4 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2 text-sm font-bold text-[#003F2D]">
+                <Sparkles className="h-4 w-4 text-[#00A651]" />
+                Auto-Entrenamiento Histórico Completado
+              </div>
+              <p className="mt-1 text-xs text-slate-700">
+                <strong className="tabular-nums">{trainingStats.totalPaired}</strong> de{" "}
+                <strong className="tabular-nums">{trainingStats.directCreditsAnalyzed}</strong>{" "}
+                transferencias directas cruzadas ({trainingStats.pairedExact1to1} exactas 1-a-1 ·{" "}
+                {trainingStats.pairedMulti2 + trainingStats.pairedMulti3} multipropiedad).{" "}
+                <strong>{trainingStats.uniqueRutsLearned} RUTs</strong> y{" "}
+                <strong>{trainingStats.multiUnitPayersLearned} pagadores multi-unidad</strong> guardados
+                en tu Diccionario Maestro ({trainingStats.dictionaryTotalAfter} entradas totales).{" "}
+                {trainingStats.movementsNewlyIdentified > 0 && (
+                  <span className="font-bold text-[#003F2D]">
+                    +{trainingStats.movementsNewlyIdentified} abonos huérfanos identificados.
+                  </span>
+                )}
+              </p>
+            </div>
+            <Link
+              href="/conciliacion"
+              className="rounded-lg bg-[#003F2D] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#012A2D]"
+            >
+              Ver transferencias identificadas →
+            </Link>
+          </div>
+        </div>
+      )}
 
       {/* Drop Zone */}
       <label
@@ -181,7 +293,7 @@ export default function ImportarPage() {
                   <div className="flex items-center gap-2">
                     <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-[#003F2D]">
                       <CheckCircle2 className="h-3.5 w-3.5" />
-                      Importado en SQLite
+                      Importado correctamente
                     </span>
                     <Link
                       href={p.detectedType === "CARTOLA_BANCARIA" ? "/conciliacion" : "/unidades"}
