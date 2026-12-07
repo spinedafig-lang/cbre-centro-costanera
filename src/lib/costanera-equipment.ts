@@ -466,3 +466,44 @@ export function createCostaneraEquipmentCatalog(): EquipmentItem[] {
     notas: seed.notas || "",
   }));
 }
+
+const DAILY_CRITICAL_IDS = new Set([
+  "eq_ta_a",
+  "eq_ta_b",
+  "eq_ta_c",
+  "eq_ta_d",
+  "eq_tb_a",
+  "eq_tb_b",
+  "eq_tb_c",
+  "eq_tb_d",
+  "eq_tb_e",
+  "eq_tb_f",
+  "eq_ch_1",
+  "eq_ch_2",
+  "eq_ch_3",
+  "eq_ch_4",
+  "eq_ch_5",
+  "eq_bomba_1",
+  "eq_bomba_2",
+  "eq_bomba_3",
+  "eq_bomba_4",
+  "eq_bomba_5",
+  "eq_sala_bombas",
+  "eq_hidropack",
+  "eq_peas",
+  "eq_generador",
+  "eq_salas_elec",
+  "eq_cctv",
+  "eq_cortinas",
+  "eq_portales",
+  "eq_compactador",
+]);
+
+export function isDailyCriticalEquipment(eq: EquipmentItem): boolean {
+  if (DAILY_CRITICAL_IDS.has(eq.id)) return true;
+  const n = eq.nombre.toLowerCase();
+  if (n.includes("termograf") || n.includes("sello") || n.includes("fachada") || n.includes("extintor") || n.includes("certificaci") || n.includes("limpieza") || n.includes("sanitizaci") || n.includes("análisis") || n.includes("fumigaci") || n.includes("plagas")) {
+    return false;
+  }
+  return eq.periodicidadDias <= 60;
+}

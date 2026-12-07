@@ -14,6 +14,7 @@ import { useAppState } from "@/context/AppStateContext";
 import { addDaysIso, formatDateCl, makeId, todayIso } from "@/lib/format";
 import { uploadLocalFile } from "@/lib/upload-client";
 import { DriveImage } from "@/components/DriveMedia";
+import { isDailyCriticalEquipment } from "@/lib/costanera-equipment";
 import { InspectionRound, RoundItemResult, RoundItemStatus, WorkOrderItem } from "@/types/domain";
 
 const CHIP_STYLE: Record<RoundItemStatus, string> = {
@@ -44,10 +45,21 @@ export default function RondasPage() {
     return state.rounds.find((r) => r.fecha === today) || state.rounds[0] || null;
   }, [state.rounds, selectedRoundId, today]);
 
-  const handleStartRound = async () => {
+  const dailyEquipmentCount = useMemo(
+    () => state.equipment.filter(isDailyCriticalEquipment).length,
+    [state.equipment]
+  );
+
+  const handleStartRound = async (mode: "DIARIA" | "COMPLETA") => {
+    const sourceList =
+      mode === "DIARIA"
+        ? state.equipment.filter(isDailyCriticalEquipment)
+        : state.equipment;
+    const effectiveList = sourceList.length > 0 ? sourceList : state.equipment;
+
     const items: RoundItemResult[] =
-      state.equipment.length > 0
-        ? state.equipment.map((eq) => ({
+      effectiveList.length > 0
+        ? effectiveList.map((eq) => ({
             equipmentId: eq.id,
             equipmentName: eq.nombre,
             ubicacion: eq.ubicacion,
@@ -85,7 +97,7 @@ export default function RondasPage() {
       inspector: state.buildingProfile.responsableCbreNombre || "CBRE",
       estadoGeneral: "EN_CURSO",
       items,
-      resumen: "",
+      resumen: mode === "DIARIA" ? "Ronda Diaria Operativa" : "Ronda Completa",
     };
 
     await updateState((prev) => ({ ...prev, rounds: [rnd, ...prev.rounds] }));
@@ -220,11 +232,19 @@ export default function RondasPage() {
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={() => void handleStartRound()}
+            onClick={() => void handleStartRound("DIARIA")}
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#00A651] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#003F2D]"
           >
             <Plus className="h-4 w-4" />
-            Nueva Ronda Hoy
+            Ronda Diaria Operativa ({dailyEquipmentCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleStartRound("COMPLETA")}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+          >
+            <Plus className="h-4 w-4" />
+            Ronda Completa ({state.equipment.length})
           </button>
           <button
             type="button"
@@ -255,7 +275,9 @@ export default function RondasPage() {
                   : "bg-white text-slate-600 ring-1 ring-slate-200"
               }`}
             >
-              {formatDateCl(r.fecha)} · {r.horaInicio} ({r.estadoGeneral})
+              {formatDateCl(r.fecha)} · {r.horaInicio}{" "}
+              {r.resumen ? `· ${r.resumen.includes("Diaria") ? "Diaria" : "Completa"}` : ""} (
+              {r.estadoGeneral})
             </button>
           ))}
         </div>

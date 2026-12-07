@@ -1,5 +1,23 @@
-import { AppState, EquipmentItem, EquipmentStatus, UnitRecord, UnitStatus } from "@/types/domain";
+import {
+  AppState,
+  BankMovement,
+  EquipmentItem,
+  EquipmentStatus,
+  UnitRecord,
+  UnitStatus,
+} from "@/types/domain";
 import { daysBetween, todayIso } from "./format";
+
+export type PaymentCrossStatus =
+  | "PAGADO_KASTOR"
+  | "PAGADO_BICE_FALTA_KASTOR"
+  | "PAGO_PARCIAL"
+  | "IMPAGO_CONFIRMADO";
+
+export interface UnitCrossCheck {
+  biceEnTransito: number;
+  crossStatus: PaymentCrossStatus;
+}
 
 export function isCutEligible(unit: UnitRecord): boolean {
   if (unit.electrodependienteLey21304) return false;
@@ -71,6 +89,72 @@ export function computeArt5Completeness(units: UnitRecord[]): {
   };
 }
 
+export function computeUnitPaymentCrossCheck(
+  units: UnitRecord[],
+  bankMovements: BankMovement[]
+): {
+  byUnitId: Map<string, UnitCrossCheck>;
+  enTransitoBiceTotal: number;
+  pagadoKastorCount: number;
+  enTransitoCount: number;
+  parcialCount: number;
+  impagoCount: number;
+} {
+  const biceByUnit = new Map<string, number>();
+
+  for (const m of bankMovements) {
+    if (m.abono <= 0 || m.status === "DIVIDIDO") continue;
+    if (m.status !== "DIGITAR_PLATAFORMA" && m.status !== "APROBAR_DICCIONARIO") continue;
+    if (m.exportedToMassFile) continue;
+
+    const targetId =
+      m.matchedUnitId ||
+      (m.suggestedUnitIds && m.suggestedUnitIds.length === 1 ? m.suggestedUnitIds[0] : "");
+    if (!targetId) continue;
+
+    biceByUnit.set(targetId, (biceByUnit.get(targetId) || 0) + m.abono);
+  }
+
+  const byUnitId = new Map<string, UnitCrossCheck>();
+  let enTransitoBiceTotal = 0;
+  let pagadoKastorCount = 0;
+  let enTransitoCount = 0;
+  let parcialCount = 0;
+  let impagoCount = 0;
+
+  for (const u of units) {
+    const biceEnTransito = biceByUnit.get(u.id) || 0;
+    let crossStatus: PaymentCrossStatus;
+
+    if (u.saldoPendiente <= 50) {
+      crossStatus = "PAGADO_KASTOR";
+      pagadoKastorCount++;
+    } else if (biceEnTransito >= u.saldoPendiente - 50) {
+      crossStatus = "PAGADO_BICE_FALTA_KASTOR";
+      enTransitoCount++;
+      enTransitoBiceTotal += biceEnTransito;
+    } else if (u.pagadoMes > 0 || biceEnTransito > 0) {
+      crossStatus = "PAGO_PARCIAL";
+      parcialCount++;
+      enTransitoBiceTotal += biceEnTransito;
+    } else {
+      crossStatus = "IMPAGO_CONFIRMADO";
+      impagoCount++;
+    }
+
+    byUnitId.set(u.id, { biceEnTransito, crossStatus });
+  }
+
+  return {
+    byUnitId,
+    enTransitoBiceTotal,
+    pagadoKastorCount,
+    enTransitoCount,
+    parcialCount,
+    impagoCount,
+  };
+}
+
 export function computeDashboardMetrics(state: AppState) {
   const period = state.activePeriod;
   const totalEmitido = state.units.reduce((s, u) => s + (u.totalCobradoMes || 0), 0);
@@ -80,6 +164,8 @@ export function computeDashboardMetrics(state: AppState) {
     .reduce((s, p) => s + p.totalPagado, 0);
   const totalRecaudado = Math.max(totalPagadoUnidades, paymentsInPeriod);
   const pctRecaudacion = totalEmitido > 0 ? Math.min(100, (totalRecaudado / totalEmitido) * 100) : 0;
+
+  const cross = computeUnitPaymentCrossCheck(state.units, state.bankMovements);
 
   let morosidadCopropietarios = 0;
   let morosidadInmobiliaria = 0;
@@ -129,5 +215,9 @@ export function computeDashboardMetrics(state: AppState) {
     mesesCoberturaReserva,
     latestBankBalance,
     pendientesCartola,
+    enTransitoBiceTotal: cross.enTransitoBiceTotal,
+    enTransitoCount: cross.enTransitoCount,
+    parcialCount: cross.parcialCount,
+    impagoCount: cross.impagoCount,
   };
 }

@@ -374,10 +374,10 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* KPI Cards */}
+      {/* KPI Cards (Enfoque Concepción: Recaudación Kastor <-> BICE + Operación) */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-6">
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="text-xs font-medium text-slate-500">Total Emitido ({periodLabel(state.activePeriod)})</div>
+          <div className="text-xs font-medium text-slate-500">Emitido Kastor ({periodLabel(state.activePeriod)})</div>
           <div className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
             {formatClp(metrics.totalEmitido)}
           </div>
@@ -387,7 +387,7 @@ export default function DashboardPage() {
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="text-xs font-medium text-slate-500">Recaudado</div>
+          <div className="text-xs font-medium text-slate-500">Pagado en Kastor</div>
           <div className="mt-1 text-xl font-bold text-[#003F2D] tabular-nums">
             {formatClp(metrics.totalRecaudado)}
           </div>
@@ -398,19 +398,32 @@ export default function DashboardPage() {
           </div>
         </div>
 
+        <Link
+          href="/unidades"
+          className="rounded-xl border border-sky-200 bg-sky-50/50 p-4 shadow-xs transition hover:border-sky-400"
+        >
+          <div className="text-xs font-bold text-sky-900">En Tránsito Banco BICE</div>
+          <div className="mt-1 text-xl font-bold text-sky-800 tabular-nums">
+            {formatClp(metrics.enTransitoBiceTotal)}
+          </div>
+          <div className="mt-1 text-[11px] font-medium text-sky-700 tabular-nums">
+            {metrics.enTransitoCount} unid. pagaron en BICE (falta Kastor)
+          </div>
+        </Link>
+
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="text-xs font-medium text-slate-500">Unidades Al Día vs Morosas</div>
+          <div className="text-xs font-medium text-slate-500">Al Día vs Impagos Confirmados</div>
           <div className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
             <span className="text-[#00A651]">{metrics.alDiaCount}</span> /{" "}
-            <span className="text-rose-600">{metrics.morosasCount}</span>
+            <span className="text-rose-600">{metrics.impagoCount}</span>
           </div>
-          <div className="mt-1 text-[11px] text-rose-600 font-medium">
-            {metrics.corteCount} en causal de corte Art. 20
+          <div className="mt-1 text-[11px] font-medium text-rose-600">
+            {metrics.parcialCount} parciales · {metrics.corteCount} corte Art. 20
           </div>
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="text-xs font-medium text-slate-500">Morosidad Total</div>
+          <div className="text-xs font-medium text-slate-500">Morosidad Cartera</div>
           <div className="mt-1 text-xl font-bold text-rose-700 tabular-nums">
             {formatClp(metrics.morosidadTotal)}
           </div>
@@ -420,25 +433,18 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="text-xs font-medium text-slate-500">Fondo Reserva (Art. 39)</div>
-          <div className="mt-1 text-xl font-bold text-slate-900 tabular-nums">
-            {formatClp(state.buildingProfile.fondoReservaSaldo)}
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
-            Cobertura: {metrics.mesesCoberturaReserva.toFixed(1)} meses de egreso
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="text-xs font-medium text-slate-500">Pendientes de Cartola</div>
+        <Link
+          href="/conciliacion"
+          className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs transition hover:border-[#00A651]"
+        >
+          <div className="text-xs font-medium text-slate-500">Pendientes Cartola & Equipos</div>
           <div className="mt-1 text-xl font-bold text-amber-600 tabular-nums">
-            {metrics.pendientesCartola}
+            {metrics.pendientesCartola} abono(s)
           </div>
           <div className="mt-1 text-[11px] text-slate-500 tabular-nums">
-            Caja Banco: {formatClp(metrics.latestBankBalance)}
+            Equipos alerta: {eqStats.warn + eqStats.bad} ({eqStats.bad} venc.)
           </div>
-        </div>
+        </Link>
       </div>
 
       {/* Avance del Mes + Qué Hacer Hoy */}
@@ -695,6 +701,36 @@ export default function DashboardPage() {
           </div>
         </div>
       </div>
+
+      {/* Referencia Contable Opcional (CBRE Santiago) */}
+      <details className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs text-xs">
+        <summary className="cursor-pointer font-bold text-slate-700">
+          Referencia Contable (Gestión CBRE Santiago) — Egresos, Fondo de Reserva y Saldo Contable Cartola
+        </summary>
+        <div className="mt-3 grid gap-3 sm:grid-cols-3">
+          <div className="rounded-lg bg-slate-50 p-3">
+            <div className="text-slate-500">Saldo Contable Cartola Banco BICE</div>
+            <div className="mt-1 text-base font-bold text-slate-900 tabular-nums">
+              {formatClp(metrics.latestBankBalance)}
+            </div>
+          </div>
+          <div className="rounded-lg bg-slate-50 p-3">
+            <div className="text-slate-500">Fondo de Reserva (Art. 39)</div>
+            <div className="mt-1 text-base font-bold text-slate-900 tabular-nums">
+              {formatClp(state.buildingProfile.fondoReservaSaldo)}
+            </div>
+            <div className="text-[11px] text-slate-500 tabular-nums">
+              Cobertura: {metrics.mesesCoberturaReserva.toFixed(1)} meses
+            </div>
+          </div>
+          <div className="rounded-lg bg-slate-50 p-3">
+            <div className="text-slate-500">Egresos Registrados del Período</div>
+            <div className="mt-1 text-base font-bold text-slate-900 tabular-nums">
+              {formatClp(metrics.egresosPeriodo)}
+            </div>
+          </div>
+        </div>
+      </details>
     </div>
   );
 }

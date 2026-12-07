@@ -22,7 +22,30 @@ import {
   normalizeText,
   todayIso,
 } from "@/lib/format";
-import { getUnitStatus } from "@/lib/legal";
+import {
+  computeUnitPaymentCrossCheck,
+  getUnitStatus,
+  PaymentCrossStatus,
+} from "@/lib/legal";
+
+const CROSS_LABELS: Record<PaymentCrossStatus, { label: string; cls: string }> = {
+  PAGADO_KASTOR: {
+    label: "Pagado en Kastor",
+    cls: "bg-emerald-100 text-[#003F2D]",
+  },
+  PAGADO_BICE_FALTA_KASTOR: {
+    label: "Pagado en BICE (Falta Kastor)",
+    cls: "bg-sky-100 text-sky-800",
+  },
+  PAGO_PARCIAL: {
+    label: "Pago Parcial",
+    cls: "bg-amber-100 text-amber-800",
+  },
+  IMPAGO_CONFIRMADO: {
+    label: "Impago Confirmado",
+    cls: "bg-rose-100 text-rose-700",
+  },
+};
 
 const STATUS_BADGE: Record<UnitStatus, string> = {
   AL_DIA: "bg-emerald-100 text-[#003F2D]",
@@ -38,22 +61,30 @@ export default function UnidadesPage() {
   const [view, setView] = useState<"TABLA" | "MAPA">("TABLA");
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("TODOS");
+  const [crossFilter, setCrossFilter] = useState<"TODOS" | PaymentCrossStatus>("TODOS");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showNewConv, setShowNewConv] = useState(false);
   const [convCuotas, setConvCuotas] = useState(3);
   const [convNota, setConvNota] = useState("");
+
+  const cross = useMemo(
+    () => computeUnitPaymentCrossCheck(state.units, state.bankMovements),
+    [state.units, state.bankMovements]
+  );
 
   const filtered = useMemo(() => {
     const q = normalizeText(query);
     return state.units.filter((u) => {
       const st = getUnitStatus(u);
       if (statusFilter !== "TODOS" && st !== statusFilter) return false;
+      const cs = cross.byUnitId.get(u.id)?.crossStatus;
+      if (crossFilter !== "TODOS" && cs !== crossFilter) return false;
       if (!q) return true;
       return normalizeText(
         `${u.codigo} ${u.torre} ${u.propietarioNombre} ${u.propietarioRut} ${u.arrendatarioNombre}`
       ).includes(q);
     });
-  }, [state.units, query, statusFilter]);
+  }, [state.units, query, statusFilter, crossFilter, cross.byUnitId]);
 
   const towers = useMemo(() => {
     const map = new Map<string, Map<string, UnitRecord[]>>();
@@ -155,18 +186,35 @@ export default function UnidadesPage() {
             onClick={() =>
               downloadCsv(
                 `unidades-costanera-${todayIso()}.csv`,
-                ["Unidad", "Torre", "Piso", "Titular", "RUT", "Cobro Mes", "Pagado", "Saldo", "Estado"],
-                filtered.map((u) => [
-                  u.codigo,
-                  u.torre,
-                  u.piso,
-                  u.propietarioNombre,
-                  u.propietarioRut,
-                  u.totalCobradoMes,
-                  u.pagadoMes,
-                  u.saldoPendiente,
-                  getUnitStatus(u),
-                ])
+                [
+                  "Unidad",
+                  "Torre",
+                  "Piso",
+                  "Titular",
+                  "RUT",
+                  "Cobro Mes",
+                  "Pagado Kastor",
+                  "En BICE Sin Imputar",
+                  "Saldo Pendiente",
+                  "Cruce Kastor vs BICE",
+                  "Estado Legal",
+                ],
+                filtered.map((u) => {
+                  const cr = cross.byUnitId.get(u.id);
+                  return [
+                    u.codigo,
+                    u.torre,
+                    u.piso,
+                    u.propietarioNombre,
+                    u.propietarioRut,
+                    u.totalCobradoMes,
+                    u.pagadoMes,
+                    cr?.biceEnTransito || 0,
+                    u.saldoPendiente,
+                    cr ? CROSS_LABELS[cr.crossStatus].label : "",
+                    getUnitStatus(u),
+                  ];
+                })
               )
             }
             className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
@@ -175,6 +223,89 @@ export default function UnidadesPage() {
             CSV
           </button>
         </div>
+      </div>
+
+      {/* Semáforo Emitido vs Pagado (Kastor <-> Banco BICE) */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <button
+          type="button"
+          onClick={() =>
+            setCrossFilter((p) => (p === "PAGADO_KASTOR" ? "TODOS" : "PAGADO_KASTOR"))
+          }
+          className={`rounded-xl border p-3.5 text-left transition ${
+            crossFilter === "PAGADO_KASTOR"
+              ? "border-[#00A651] bg-emerald-50 ring-2 ring-[#00A651]"
+              : "border-slate-200 bg-white hover:border-emerald-300"
+          }`}
+        >
+          <div className="text-[11px] font-bold text-[#003F2D]">🟢 Pagado en Kastor</div>
+          <div className="mt-1 text-2xl font-extrabold text-[#003F2D] tabular-nums">
+            {cross.pagadoKastorCount}
+          </div>
+          <div className="text-[11px] text-slate-500">Unidades al día</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            setCrossFilter((p) =>
+              p === "PAGADO_BICE_FALTA_KASTOR" ? "TODOS" : "PAGADO_BICE_FALTA_KASTOR"
+            )
+          }
+          className={`rounded-xl border p-3.5 text-left transition ${
+            crossFilter === "PAGADO_BICE_FALTA_KASTOR"
+              ? "border-sky-500 bg-sky-50 ring-2 ring-sky-500"
+              : "border-slate-200 bg-white hover:border-sky-300"
+          }`}
+        >
+          <div className="text-[11px] font-bold text-sky-800">
+            🔵 En Banco BICE (Falta Kastor)
+          </div>
+          <div className="mt-1 text-2xl font-extrabold text-sky-800 tabular-nums">
+            {cross.enTransitoCount}
+          </div>
+          <div className="text-[11px] text-sky-700 tabular-nums">
+            Por digitar: {formatClp(cross.enTransitoBiceTotal)}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            setCrossFilter((p) => (p === "PAGO_PARCIAL" ? "TODOS" : "PAGO_PARCIAL"))
+          }
+          className={`rounded-xl border p-3.5 text-left transition ${
+            crossFilter === "PAGO_PARCIAL"
+              ? "border-amber-500 bg-amber-50 ring-2 ring-amber-500"
+              : "border-slate-200 bg-white hover:border-amber-300"
+          }`}
+        >
+          <div className="text-[11px] font-bold text-amber-800">🟡 Pago Parcial</div>
+          <div className="mt-1 text-2xl font-extrabold text-amber-700 tabular-nums">
+            {cross.parcialCount}
+          </div>
+          <div className="text-[11px] text-slate-500">Abono menor al total emitido</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() =>
+            setCrossFilter((p) =>
+              p === "IMPAGO_CONFIRMADO" ? "TODOS" : "IMPAGO_CONFIRMADO"
+            )
+          }
+          className={`rounded-xl border p-3.5 text-left transition ${
+            crossFilter === "IMPAGO_CONFIRMADO"
+              ? "border-rose-500 bg-rose-50 ring-2 ring-rose-500"
+              : "border-slate-200 bg-white hover:border-rose-300"
+          }`}
+        >
+          <div className="text-[11px] font-bold text-rose-700">🔴 Impago Confirmado</div>
+          <div className="mt-1 text-2xl font-extrabold text-rose-700 tabular-nums">
+            {cross.impagoCount}
+          </div>
+          <div className="text-[11px] text-slate-500">Sin pago en Kastor ni BICE</div>
+        </button>
       </div>
 
       {/* Filters */}
@@ -201,6 +332,15 @@ export default function UnidadesPage() {
           <option value="MORA_2M">Mora 2 meses</option>
           <option value="CORTE">Causal de corte Art. 20</option>
         </select>
+        {crossFilter !== "TODOS" && (
+          <button
+            type="button"
+            onClick={() => setCrossFilter("TODOS")}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Mostrar todas
+          </button>
+        )}
       </div>
 
       {/* Table View */}
@@ -213,21 +353,24 @@ export default function UnidadesPage() {
                 <th className="px-3 py-2.5">Torre / Piso</th>
                 <th className="px-3 py-2.5">Titular / Ocupante</th>
                 <th className="px-3 py-2.5 text-right">Cobro Mes</th>
-                <th className="px-3 py-2.5 text-right">Pagado</th>
+                <th className="px-3 py-2.5 text-right">Pagado Kastor</th>
+                <th className="px-3 py-2.5 text-right">En BICE (Sin imputar)</th>
                 <th className="px-3 py-2.5 text-right">Saldo Pendiente</th>
-                <th className="px-3 py-2.5">Estado Legal</th>
+                <th className="px-3 py-2.5">Cruce / Estado</th>
               </tr>
             </thead>
             <tbody>
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-10 text-center text-slate-400">
+                  <td colSpan={8} className="px-4 py-10 text-center text-slate-400">
                     Sin unidades cargadas. Importa tu planilla Kastor o carga los datos demo.
                   </td>
                 </tr>
               ) : (
                 filtered.map((u) => {
                   const st = getUnitStatus(u);
+                  const cr = cross.byUnitId.get(u.id);
+                  const crMeta = cr ? CROSS_LABELS[cr.crossStatus] : null;
                   return (
                     <tr
                       key={u.id}
@@ -263,13 +406,25 @@ export default function UnidadesPage() {
                       <td className="px-3 py-2.5 text-right font-semibold text-[#00A651] tabular-nums">
                         {formatClp(u.pagadoMes)}
                       </td>
+                      <td className="px-3 py-2.5 text-right font-semibold text-sky-700 tabular-nums">
+                        {cr && cr.biceEnTransito > 0 ? formatClp(cr.biceEnTransito) : "—"}
+                      </td>
                       <td className="px-3 py-2.5 text-right font-bold tabular-nums">
                         {formatClp(u.saldoPendiente)}
                       </td>
                       <td className="px-3 py-2.5">
-                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${STATUS_BADGE[st]}`}>
-                          {st}
-                        </span>
+                        <div className="flex flex-wrap gap-1">
+                          {crMeta && (
+                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${crMeta.cls}`}>
+                              {crMeta.label}
+                            </span>
+                          )}
+                          {st !== "AL_DIA" && (
+                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${STATUS_BADGE[st]}`}>
+                              {st}
+                            </span>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
