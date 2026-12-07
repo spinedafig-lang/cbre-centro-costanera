@@ -7,17 +7,20 @@ import { loadCachedState, saveCachedState } from "@/lib/browser-cache";
 import {
   connectDriveWithOAuth,
   disconnectDrive as disconnectDriveSdk,
+  DriveAuthExpiredError,
   DriveConfig,
   DriveConflictError,
   DriveSyncMeta,
   DriveUserInfo,
+  DriveVerifiedFile,
   ensureRootFolder,
-  getDriveSyncMeta,
   isDriveConnected,
   loadDriveConfig,
   loadStateFromDrive,
+  restoreDriveSession,
   saveDriveConfig,
   saveSlicesToDrive,
+  verifyDriveBackup,
 } from "@/lib/google-drive";
 
 export type StorageMode = "LOCAL_SQLITE" | "GOOGLE_DRIVE" | "BROWSER_OFFLINE";
@@ -43,10 +46,16 @@ interface AppStateContextValue {
   driveConnected: boolean;
   driveSyncMeta: DriveSyncMeta;
   driveConflict: DriveConflictState | null;
+  hasUnsyncedDriveChanges: boolean;
+  lastDriveSavedAt: string | null;
   connectDrive: (customConfig?: DriveConfig) => Promise<void>;
   disconnectDrive: () => void;
   syncNowFromDrive: () => Promise<void>;
   pushCurrentStateToDrive: () => Promise<void>;
+  verifyDriveFiles: () => Promise<{
+    rootFiles: DriveVerifiedFile[];
+    backupFiles: DriveVerifiedFile[];
+  }>;
   resolveConflictOverwrite: () => Promise<void>;
   resolveConflictReload: () => Promise<void>;
   updateState: (updater: (prev: AppState) => AppState) => Promise<void>;
@@ -57,6 +66,7 @@ interface AppStateContextValue {
 }
 
 const ROLE_STORAGE_KEY = "cbre_role_profile";
+const UNSYNCED_STORAGE_KEY = "cbre_unsynced_drive";
 const IS_STATIC_EXPORT = process.env.NEXT_PUBLIC_STATIC_EXPORT === "1";
 
 const AppStateContext = createContext<AppStateContextValue | null>(null);
@@ -76,12 +86,37 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const [driveConnected, setDriveConnected] = useState(false);
   const [driveSyncMeta, setDriveSyncMeta] = useState<DriveSyncMeta>({});
   const [driveConflict, setDriveConflict] = useState<DriveConflictState | null>(null);
+  const [hasUnsyncedDriveChanges, setHasUnsyncedDriveChangesState] = useState(false);
+  const [lastDriveSavedAt, setLastDriveSavedAt] = useState<string | null>(null);
 
   const stateRef = useRef<AppState>(state);
   stateRef.current = state;
+  const driveConnectedRef = useRef(driveConnected);
+  driveConnectedRef.current = driveConnected;
+  const unsyncedRef = useRef(hasUnsyncedDriveChanges);
+  unsyncedRef.current = hasUnsyncedDriveChanges;
+
+  const setUnsynced = useCallback((flag: boolean) => {
+    setHasUnsyncedDriveChangesState(flag);
+    unsyncedRef.current = flag;
+    try {
+      if (flag) localStorage.setItem(UNSYNCED_STORAGE_KEY, "1");
+      else localStorage.removeItem(UNSYNCED_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   useEffect(() => {
     setDriveConfigState(loadDriveConfig());
+    const restored = restoreDriveSession();
+    if (restored.connected) {
+      setDriveConnected(true);
+      driveConnectedRef.current = true;
+      setDriveUser(restored.user);
+      setDriveSyncMeta(restored.meta);
+      setStorageMode("GOOGLE_DRIVE");
+    }
     try {
       const savedRole = localStorage.getItem(ROLE_STORAGE_KEY) as RoleProfile | null;
       if (
@@ -91,10 +126,24 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       ) {
         setRoleProfileState(savedRole);
       }
+      if (localStorage.getItem(UNSYNCED_STORAGE_KEY) === "1") {
+        setHasUnsyncedDriveChangesState(true);
+        unsyncedRef.current = true;
+      }
     } catch {
       // ignore
     }
   }, []);
+
+  useEffect(() => {
+    if (!IS_STATIC_EXPORT || !hasUnsyncedDriveChanges) return;
+    const handler = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  }, [hasUnsyncedDriveChanges]);
 
   const setRoleProfile = useCallback((role: RoleProfile) => {
     setRoleProfileState(role);
@@ -149,25 +198,6 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
       try {
         await saveCachedState(next);
 
-        if (isDriveConnected() && driveConfig.folderId) {
-          try {
-            const meta = await saveSlicesToDrive(driveConfig.folderId, prev, next, forceDrive);
-            setDriveSyncMeta(meta);
-            setDriveConflict(null);
-          } catch (err) {
-            if (err instanceof DriveConflictError) {
-              setDriveConflict({
-                slice: err.slice,
-                message: err.message,
-                pendingState: next,
-              });
-              setError(err.message);
-              return;
-            }
-            throw err;
-          }
-        }
-
         if (!IS_STATIC_EXPORT) {
           const res = await fetch("/api/state", {
             method: "PUT",
@@ -180,14 +210,56 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
+        const shouldSyncDrive = driveConnectedRef.current || isDriveConnected();
+        if (shouldSyncDrive && driveConfig.folderId) {
+          try {
+            const meta = await saveSlicesToDrive(
+              driveConfig.folderId,
+              prev,
+              next,
+              forceDrive,
+              driveConfig.clientId
+            );
+            setDriveSyncMeta(meta);
+            setDriveConflict(null);
+            setUnsynced(false);
+            setLastDriveSavedAt(new Date().toISOString());
+            setError(null);
+          } catch (err) {
+            setUnsynced(true);
+            if (err instanceof DriveConflictError) {
+              setDriveConflict({
+                slice: err.slice,
+                message: err.message,
+                pendingState: next,
+              });
+              setError(err.message);
+              return;
+            }
+            if (err instanceof DriveAuthExpiredError) {
+              setDriveConnected(false);
+              driveConnectedRef.current = false;
+              setStorageMode(IS_STATIC_EXPORT ? "BROWSER_OFFLINE" : "LOCAL_SQLITE");
+              setError(err.message);
+              return;
+            }
+            throw err;
+          }
+        } else if (IS_STATIC_EXPORT) {
+          setUnsynced(true);
+        }
+
         setError(null);
       } catch (e) {
+        if (IS_STATIC_EXPORT || driveConnectedRef.current) {
+          setUnsynced(true);
+        }
         setError(e instanceof Error ? e.message : "Error de guardado");
       } finally {
         setSaving(false);
       }
     },
-    [driveConfig.folderId]
+    [driveConfig.clientId, driveConfig.folderId, setUnsynced]
   );
 
   const updateState = useCallback(
@@ -241,10 +313,23 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         setDriveConfigState(updatedCfg);
         setDriveUser(user);
         setDriveConnected(true);
+        driveConnectedRef.current = true;
         setStorageMode("GOOGLE_DRIVE");
 
         const loaded = await loadStateFromDrive(folder.id);
         setDriveSyncMeta(loaded.meta);
+
+        if (loaded.hasRemoteFiles && unsyncedRef.current) {
+          setDriveConflict({
+            slice: "finanzas",
+            message:
+              "Tienes cambios guardados en este navegador que aún no se subieron a Google Drive. Elige si deseas subir tus cambios locales a Drive o recargar los datos de Drive.",
+            pendingState: stateRef.current,
+          });
+          setError(null);
+          return;
+        }
+
         if (loaded.hasRemoteFiles) {
           setState(loaded.state);
           await saveCachedState(loaded.state);
@@ -255,10 +340,13 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
               body: JSON.stringify(loaded.state),
             }).catch(() => {});
           }
+          setUnsynced(false);
+          setLastDriveSavedAt(new Date().toISOString());
         } else {
-          // Initialize remote folder with current state if empty
-          const meta = await saveSlicesToDrive(folder.id, null, stateRef.current, true);
+          const meta = await saveSlicesToDrive(folder.id, null, stateRef.current, true, cfg.clientId);
           setDriveSyncMeta(meta);
+          setUnsynced(false);
+          setLastDriveSavedAt(new Date().toISOString());
         }
         setDriveConflict(null);
         setError(null);
@@ -268,12 +356,13 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         setSaving(false);
       }
     },
-    [driveConfig]
+    [driveConfig, setUnsynced]
   );
 
   const disconnectDrive = useCallback(() => {
     disconnectDriveSdk();
     setDriveConnected(false);
+    driveConnectedRef.current = false;
     setDriveUser(null);
     setDriveSyncMeta({});
     setDriveConflict(null);
@@ -281,7 +370,7 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const syncNowFromDrive = useCallback(async () => {
-    if (!isDriveConnected() || !driveConfig.folderId) return;
+    if (!driveConfig.folderId) return;
     setSaving(true);
     try {
       const loaded = await loadStateFromDrive(driveConfig.folderId);
@@ -290,29 +379,56 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         setState(loaded.state);
         await saveCachedState(loaded.state);
       }
+      setUnsynced(false);
       setDriveConflict(null);
+      setLastDriveSavedAt(new Date().toISOString());
       setError(null);
     } catch (e) {
+      if (e instanceof DriveAuthExpiredError) {
+        setDriveConnected(false);
+        driveConnectedRef.current = false;
+        setStorageMode(IS_STATIC_EXPORT ? "BROWSER_OFFLINE" : "LOCAL_SQLITE");
+      }
       setError(e instanceof Error ? e.message : "Error sincronizando desde Drive");
     } finally {
       setSaving(false);
     }
-  }, [driveConfig.folderId]);
+  }, [driveConfig.folderId, setUnsynced]);
 
   const pushCurrentStateToDrive = useCallback(async () => {
-    if (!isDriveConnected() || !driveConfig.folderId) return;
+    if (!driveConfig.folderId) return;
     setSaving(true);
     try {
-      const meta = await saveSlicesToDrive(driveConfig.folderId, null, stateRef.current, true);
+      const meta = await saveSlicesToDrive(
+        driveConfig.folderId,
+        null,
+        stateRef.current,
+        true,
+        driveConfig.clientId
+      );
       setDriveSyncMeta(meta);
       setDriveConflict(null);
+      setUnsynced(false);
+      setLastDriveSavedAt(new Date().toISOString());
       setError(null);
     } catch (e) {
+      if (e instanceof DriveAuthExpiredError) {
+        setDriveConnected(false);
+        driveConnectedRef.current = false;
+        setStorageMode(IS_STATIC_EXPORT ? "BROWSER_OFFLINE" : "LOCAL_SQLITE");
+      }
       setError(e instanceof Error ? e.message : "Error subiendo estado a Drive");
     } finally {
       setSaving(false);
     }
-  }, [driveConfig.folderId]);
+  }, [driveConfig.clientId, driveConfig.folderId, setUnsynced]);
+
+  const verifyDriveFiles = useCallback(async () => {
+    if (!driveConfig.folderId) {
+      throw new Error("Carpeta de Google Drive no configurada");
+    }
+    return verifyDriveBackup(driveConfig.folderId, driveConfig.clientId);
+  }, [driveConfig.clientId, driveConfig.folderId]);
 
   const resolveConflictOverwrite = useCallback(async () => {
     if (!driveConflict) return;
@@ -322,12 +438,6 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
   const resolveConflictReload = useCallback(async () => {
     await syncNowFromDrive();
   }, [syncNowFromDrive]);
-
-  useEffect(() => {
-    if (driveConnected) {
-      setDriveSyncMeta(getDriveSyncMeta());
-    }
-  }, [driveConnected]);
 
   return (
     <AppStateContext.Provider
@@ -345,10 +455,13 @@ export function AppStateProvider({ children }: { children: React.ReactNode }) {
         driveConnected,
         driveSyncMeta,
         driveConflict,
+        hasUnsyncedDriveChanges,
+        lastDriveSavedAt,
         connectDrive,
         disconnectDrive,
         syncNowFromDrive,
         pushCurrentStateToDrive,
+        verifyDriveFiles,
         resolveConflictOverwrite,
         resolveConflictReload,
         updateState,

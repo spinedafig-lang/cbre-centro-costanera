@@ -92,8 +92,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setRoleProfile,
     driveConnected,
     driveUser,
+    driveConfig,
     driveConflict,
+    hasUnsyncedDriveChanges,
+    lastDriveSavedAt,
+    connectDrive,
     syncNowFromDrive,
+    pushCurrentStateToDrive,
     resolveConflictOverwrite,
     resolveConflictReload,
     updateState,
@@ -417,18 +422,48 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <PwaInstallControl />
               {saving ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-700">
-                  Guardando...
+                  Guardando en Drive...
                 </span>
-              ) : (
+              ) : driveConnected && !hasUnsyncedDriveChanges ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-[#003F2D]">
                   <CheckCircle2 className="h-3.5 w-3.5 text-[#00A651]" />
                   <span className="hidden sm:inline">
-                    {driveConnected ? "Drive sincronizado" : "Al día"}
+                    Drive respaldado{" "}
+                    {lastDriveSavedAt
+                      ? new Date(lastDriveSavedAt).toLocaleTimeString("es-CL", {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })
+                      : ""}
                   </span>
+                </span>
+              ) : hasUnsyncedDriveChanges ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-1 text-xs font-bold text-amber-800">
+                  <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
+                  <span className="hidden sm:inline">Sin subir a Drive</span>
+                </span>
+              ) : storageMode === "LOCAL_SQLITE" ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-[#003F2D]">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-[#00A651]" />
+                  <span className="hidden sm:inline">SQLite Local</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-700">
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Drive desconectado</span>
                 </span>
               )}
 
-              {driveConnected ? (
+              {driveConnected && hasUnsyncedDriveChanges ? (
+                <button
+                  type="button"
+                  onClick={() => void pushCurrentStateToDrive()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-amber-600"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  Subir pendientes
+                </button>
+              ) : driveConnected ? (
                 <button
                   type="button"
                   onClick={() => void syncNowFromDrive()}
@@ -436,6 +471,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 >
                   <RefreshCw className="h-3.5 w-3.5 text-[#00A651]" />
                   <span className="hidden sm:inline">Sincronizar</span>
+                </button>
+              ) : driveConfig.clientId ? (
+                <button
+                  type="button"
+                  onClick={() => void connectDrive()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#00A651] px-2.5 py-1.5 text-xs font-bold text-white hover:bg-[#003F2D]"
+                >
+                  <Cloud className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Conectar Drive</span>
                 </button>
               ) : (
                 <Link
@@ -496,6 +540,35 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               />
             </div>
           </div>
+
+          {!driveConnected && storageMode === "BROWSER_OFFLINE" && (
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+              <div className="flex items-center gap-2 font-semibold">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                <span>
+                  {hasUnsyncedDriveChanges
+                    ? "Tienes datos guardados solo en este navegador que aún NO están respaldados en Google Drive."
+                    : "Google Drive desconectado: conecta tu cuenta para cargar y respaldar los datos compartidos con Rodrigo y Sebastián."}
+                </span>
+              </div>
+              {driveConfig.clientId ? (
+                <button
+                  type="button"
+                  onClick={() => void connectDrive()}
+                  className="rounded bg-[#00A651] px-3 py-1 font-bold text-white hover:bg-[#003F2D]"
+                >
+                  Conectar y Respaldar ahora
+                </button>
+              ) : (
+                <Link
+                  href="/nube"
+                  className="rounded bg-[#003F2D] px-3 py-1 font-bold text-white"
+                >
+                  Configurar Drive
+                </Link>
+              )}
+            </div>
+          )}
 
           {driveConflict && (
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">

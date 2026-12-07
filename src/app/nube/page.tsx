@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Cloud,
   Copy,
+  ExternalLink,
   FolderSync,
   LogOut,
   RefreshCw,
@@ -13,6 +14,7 @@ import {
   UploadCloud,
 } from "lucide-react";
 import { useAppState } from "@/context/AppStateContext";
+import { DriveVerifiedFile } from "@/lib/google-drive";
 
 export default function NubePage() {
   const {
@@ -22,10 +24,13 @@ export default function NubePage() {
     driveUser,
     driveConnected,
     driveSyncMeta,
+    hasUnsyncedDriveChanges,
+    lastDriveSavedAt,
     connectDrive,
     disconnectDrive,
     syncNowFromDrive,
     pushCurrentStateToDrive,
+    verifyDriveFiles,
     saving,
   } = useAppState();
 
@@ -35,6 +40,25 @@ export default function NubePage() {
     driveConfig.folderName || "CBRE Centro Costanera - Datos"
   );
   const [copied, setCopied] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [verifiedData, setVerifiedData] = useState<{
+    rootFiles: DriveVerifiedFile[];
+    backupFiles: DriveVerifiedFile[];
+  } | null>(null);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
+
+  const handleVerifyDrive = async () => {
+    setVerifying(true);
+    setVerifyError(null);
+    try {
+      const res = await verifyDriveFiles();
+      setVerifiedData(res);
+    } catch (e) {
+      setVerifyError(e instanceof Error ? e.message : "No se pudo verificar Drive");
+    } finally {
+      setVerifying(false);
+    }
+  };
 
   const inviteUrl = useMemo(() => {
     if (typeof window === "undefined") return "";
@@ -182,14 +206,88 @@ export default function NubePage() {
 
           {driveConnected && driveUser && (
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-[#003F2D]">
-              <div className="flex items-center gap-2 font-bold">
-                <CheckCircle2 className="h-4 w-4 text-[#00A651]" />
-                Conectado como {driveUser.name} ({driveUser.email})
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-bold">
+                  <CheckCircle2 className="h-4 w-4 text-[#00A651]" />
+                  Conectado como {driveUser.name} ({driveUser.email})
+                </div>
+                {driveConfig.folderId && (
+                  <a
+                    href={`https://drive.google.com/drive/folders/${driveConfig.folderId}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded bg-white px-2.5 py-1 font-bold text-[#003F2D] ring-1 ring-emerald-300 hover:bg-emerald-100"
+                  >
+                    Abrir carpeta en Drive <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
               </div>
               <div className="mt-1 text-[11px] text-slate-600">
                 Carpeta activa: <strong>{driveConfig.folderName}</strong> · ID:{" "}
                 <code>{driveConfig.folderId}</code>
               </div>
+              <div className="mt-1 text-[11px] font-semibold">
+                {hasUnsyncedDriveChanges
+                  ? "Estado: Hay cambios locales pendientes de subir."
+                  : lastDriveSavedAt
+                  ? `Último respaldo confirmado en Drive: ${new Date(lastDriveSavedAt).toLocaleString("es-CL")}`
+                  : "Sincronizado con Drive."}
+              </div>
+            </div>
+          )}
+
+          {driveConnected && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-slate-900">
+                  Prueba Real en tu Google Drive
+                </span>
+                <button
+                  type="button"
+                  disabled={verifying}
+                  onClick={() => void handleVerifyDrive()}
+                  className="rounded bg-[#003F2D] px-3 py-1 font-bold text-white hover:bg-[#012A2D]"
+                >
+                  {verifying ? "Consultando Drive..." : "Verificar respaldo ahora"}
+                </button>
+              </div>
+              {verifyError && (
+                <div className="mt-2 text-rose-600">{verifyError}</div>
+              )}
+              {verifiedData && (
+                <div className="mt-2 space-y-1.5 text-[11px]">
+                  <div className="font-semibold text-[#003F2D]">
+                    Archivos vivos en la carpeta:
+                  </div>
+                  {verifiedData.rootFiles.length === 0 ? (
+                    <div className="text-slate-500">Sin archivos aún. Pulsa &ldquo;Subir datos actuales a Drive&rdquo;.</div>
+                  ) : (
+                    verifiedData.rootFiles.map((f) => (
+                      <div key={f.id} className="flex justify-between border-b border-slate-200 py-1">
+                        <span className="font-mono font-bold">{f.name}</span>
+                        <span className="tabular-nums text-slate-600">
+                          {(f.sizeBytes / 1024).toFixed(1)} KB ·{" "}
+                          {f.modifiedTime ? new Date(f.modifiedTime).toLocaleString("es-CL") : ""}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                  {verifiedData.backupFiles.length > 0 && (
+                    <div className="pt-1">
+                      <div className="font-semibold text-[#003F2D]">Últimos respaldos diarios (backups/):</div>
+                      {verifiedData.backupFiles.slice(0, 3).map((f) => (
+                        <div key={f.id} className="flex justify-between py-0.5 text-slate-600">
+                          <span className="font-mono">{f.name}</span>
+                          <span className="tabular-nums">
+                            {(f.sizeBytes / 1024).toFixed(1)} KB ·{" "}
+                            {f.modifiedTime ? new Date(f.modifiedTime).toLocaleString("es-CL") : ""}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </form>

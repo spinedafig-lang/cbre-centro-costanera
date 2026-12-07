@@ -29,6 +29,14 @@ export interface DriveSyncMeta {
   operationsUpdatedBy?: string;
 }
 
+export interface DriveVerifiedFile {
+  id: string;
+  name: string;
+  modifiedTime: string;
+  sizeBytes: number;
+  webViewLink?: string;
+}
+
 export class DriveConflictError extends Error {
   slice: "finanzas" | "operaciones";
   constructor(slice: "finanzas" | "operaciones", message: string) {
@@ -38,7 +46,15 @@ export class DriveConflictError extends Error {
   }
 }
 
+export class DriveAuthExpiredError extends Error {
+  constructor(message = "Tu sesión de Google Drive expiró. Vuelve a conectar para subir tus cambios pendientes.") {
+    super(message);
+    this.name = "DriveAuthExpiredError";
+  }
+}
+
 const CONFIG_STORAGE_KEY = "cbre_drive_config";
+const SESSION_STORAGE_KEY = "cbre_drive_session";
 const DEFAULT_FOLDER_NAME = "CBRE Centro Costanera - Datos";
 const DRIVE_SCOPES = "https://www.googleapis.com/auth/drive email profile";
 
@@ -48,6 +64,8 @@ let currentUser: DriveUserInfo | null = null;
 let syncMeta: DriveSyncMeta = {};
 const blobUrlCache = new Map<string, string>();
 let lastDailyBackupDay = "";
+let lastDailyBackupAt = 0;
+let dailyBackupFileId = "";
 
 declare global {
   interface Window {
@@ -71,6 +89,58 @@ declare global {
   }
 }
 
+function persistSessionToStorage(): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (!accessToken) {
+      sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      return;
+    }
+    sessionStorage.setItem(
+      SESSION_STORAGE_KEY,
+      JSON.stringify({
+        accessToken,
+        tokenExpiresAt,
+        currentUser,
+        syncMeta,
+      })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function restoreDriveSession(): {
+  connected: boolean;
+  user: DriveUserInfo | null;
+  meta: DriveSyncMeta;
+} {
+  if (typeof window === "undefined") {
+    return { connected: false, user: null, meta: {} };
+  }
+  try {
+    const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return { connected: false, user: null, meta: {} };
+    const parsed = JSON.parse(raw) as {
+      accessToken?: string;
+      tokenExpiresAt?: number;
+      currentUser?: DriveUserInfo | null;
+      syncMeta?: DriveSyncMeta;
+    };
+    if (!parsed.accessToken || !parsed.tokenExpiresAt || Date.now() >= parsed.tokenExpiresAt - 60000) {
+      sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      return { connected: false, user: null, meta: {} };
+    }
+    accessToken = parsed.accessToken;
+    tokenExpiresAt = parsed.tokenExpiresAt;
+    currentUser = parsed.currentUser || null;
+    syncMeta = parsed.syncMeta || {};
+    return { connected: true, user: currentUser, meta: syncMeta };
+  } catch {
+    return { connected: false, user: null, meta: {} };
+  }
+}
+
 export function loadDriveConfig(): DriveConfig {
   const envClientId = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "";
   const envFolderId = process.env.NEXT_PUBLIC_DRIVE_FOLDER_ID || "";
@@ -87,7 +157,6 @@ export function loadDriveConfig(): DriveConfig {
     stored = {};
   }
 
-  // Check URL invite params (?driveClientId=...&driveFolderId=...)
   const params = new URLSearchParams(window.location.search);
   const qClientId = params.get("driveClientId")?.trim() || "";
   const qFolderId = params.get("driveFolderId")?.trim() || "";
@@ -133,6 +202,10 @@ export function disconnectDrive(): void {
   tokenExpiresAt = 0;
   currentUser = null;
   syncMeta = {};
+  dailyBackupFileId = "";
+  lastDailyBackupDay = "";
+  lastDailyBackupAt = 0;
+  persistSessionToStorage();
 }
 
 async function ensureGsiLoaded(): Promise<void> {
@@ -158,11 +231,8 @@ async function ensureGsiLoaded(): Promise<void> {
   });
 }
 
-export async function connectDriveWithOAuth(clientId: string): Promise<DriveUserInfo> {
-  const cleanId = clientId.trim();
-  if (!cleanId) throw new Error("Ingresa el Google OAuth Client ID");
+async function requestTokenInternal(clientId: string, promptMode: "consent" | ""): Promise<void> {
   await ensureGsiLoaded();
-
   const tokenResp = await new Promise<{ access_token: string; expires_in: number }>(
     (resolve, reject) => {
       const oauth2 = window.google?.accounts?.oauth2;
@@ -170,12 +240,22 @@ export async function connectDriveWithOAuth(clientId: string): Promise<DriveUser
         reject(new Error("Google OAuth2 no disponible"));
         return;
       }
+      const timer =
+        promptMode === ""
+          ? window.setTimeout(() => reject(new DriveAuthExpiredError()), 8000)
+          : null;
+
       const client = oauth2.initTokenClient({
-        client_id: cleanId,
+        client_id: clientId,
         scope: DRIVE_SCOPES,
         callback: (resp) => {
+          if (timer) window.clearTimeout(timer);
           if (resp.error || !resp.access_token) {
-            reject(new Error(resp.error_description || resp.error || "Autorización cancelada"));
+            reject(
+              promptMode === ""
+                ? new DriveAuthExpiredError()
+                : new Error(resp.error_description || resp.error || "Autorización cancelada")
+            );
             return;
           }
           resolve({
@@ -184,12 +264,40 @@ export async function connectDriveWithOAuth(clientId: string): Promise<DriveUser
           });
         },
       });
-      client.requestAccessToken({ prompt: "consent" });
+      client.requestAccessToken({ prompt: promptMode });
     }
   );
 
   accessToken = tokenResp.access_token;
   tokenExpiresAt = Date.now() + tokenResp.expires_in * 1000;
+  persistSessionToStorage();
+}
+
+export async function ensureValidAccessToken(clientId: string): Promise<void> {
+  if (accessToken && Date.now() < tokenExpiresAt - 60000) {
+    return;
+  }
+  const cleanId = clientId.trim();
+  if (!cleanId) {
+    accessToken = null;
+    tokenExpiresAt = 0;
+    persistSessionToStorage();
+    throw new DriveAuthExpiredError();
+  }
+  try {
+    await requestTokenInternal(cleanId, "");
+  } catch {
+    accessToken = null;
+    tokenExpiresAt = 0;
+    persistSessionToStorage();
+    throw new DriveAuthExpiredError();
+  }
+}
+
+export async function connectDriveWithOAuth(clientId: string): Promise<DriveUserInfo> {
+  const cleanId = clientId.trim();
+  if (!cleanId) throw new Error("Ingresa el Google OAuth Client ID");
+  await requestTokenInternal(cleanId, "consent");
 
   const userRes = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
     headers: { Authorization: `Bearer ${accessToken}` },
@@ -204,24 +312,28 @@ export async function connectDriveWithOAuth(clientId: string): Promise<DriveUser
   } else {
     currentUser = { name: "Cuenta Google", email: "" };
   }
-
+  persistSessionToStorage();
   return currentUser;
 }
 
 async function driveFetch(url: string, init: RequestInit = {}): Promise<Response> {
-  if (!accessToken) throw new Error("No conectado a Google Drive");
+  if (!accessToken) throw new DriveAuthExpiredError();
   const headers = new Headers(init.headers);
   headers.set("Authorization", `Bearer ${accessToken}`);
   const res = await fetch(url, { ...init, headers });
   if (res.status === 401) {
     accessToken = null;
     tokenExpiresAt = 0;
-    throw new Error("La sesión de Google Drive expiró. Vuelve a conectar.");
+    persistSessionToStorage();
+    throw new DriveAuthExpiredError();
   }
   return res;
 }
 
-export async function ensureRootFolder(preferredFolderId?: string, folderName = DEFAULT_FOLDER_NAME): Promise<{
+export async function ensureRootFolder(
+  preferredFolderId?: string,
+  folderName = DEFAULT_FOLDER_NAME
+): Promise<{
   id: string;
   name: string;
 }> {
@@ -237,7 +349,6 @@ export async function ensureRootFolder(preferredFolderId?: string, folderName = 
     }
   }
 
-  // Search owned or shared folder with exact name
   const q = encodeURIComponent(
     `name = '${folderName.replace(/'/g, "\\'")}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
   );
@@ -251,7 +362,6 @@ export async function ensureRootFolder(preferredFolderId?: string, folderName = 
     }
   }
 
-  // Create new folder in Drive
   const createRes = await driveFetch("https://www.googleapis.com/drive/v3/files?fields=id,name", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -412,6 +522,7 @@ export async function loadStateFromDrive(folderId: string): Promise<{
   }
 
   syncMeta = nextMeta;
+  persistSessionToStorage();
   return {
     state: mergeAppState(financeData, operationsData),
     hasRemoteFiles: Boolean(finEntry || opsEntry),
@@ -423,15 +534,18 @@ export async function saveSlicesToDrive(
   folderId: string,
   prev: AppState | null,
   next: AppState,
-  force = false
+  force = false,
+  clientId?: string
 ): Promise<DriveSyncMeta> {
+  if (clientId) {
+    await ensureValidAccessToken(clientId);
+  }
   const userLabel = currentUser?.name || currentUser?.email || "CBRE";
   const { finance, operations } = splitAppState(next, userLabel);
   const changes = prev
     ? detectChangedSlices(prev, next)
     : { financeChanged: true, operationsChanged: true };
 
-  // Always save if the file doesn't exist remotely yet
   const saveFin = changes.financeChanged || !syncMeta.financeFileId;
   const saveOps = changes.operationsChanged || !syncMeta.operationsFileId;
 
@@ -465,27 +579,97 @@ export async function saveSlicesToDrive(
     syncMeta.operationsUpdatedBy = userLabel;
   }
 
-  // Daily rotating backup in backups/YYYY-MM-DD-completo.json
+  persistSessionToStorage();
+
+  // Keep today's rotating backup fresh (update at least every 2 minutes or when forced)
   const today = todayIso();
-  if (lastDailyBackupDay !== today) {
-    lastDailyBackupDay = today;
+  const now = Date.now();
+  if (force || lastDailyBackupDay !== today || now - lastDailyBackupAt >= 120000) {
     try {
       const backupsId = await ensureSubfolder(folderId, "backups");
-      await upsertJsonFile(
+      const existingId = lastDailyBackupDay === today ? dailyBackupFileId || undefined : undefined;
+      const bRes = await upsertJsonFile(
         backupsId,
         `${today}-completo.json`,
         next,
-        undefined,
+        existingId,
         undefined,
         undefined,
         true
       );
+      dailyBackupFileId = bRes.id;
+      lastDailyBackupDay = today;
+      lastDailyBackupAt = now;
     } catch {
       // Non-blocking daily backup error
     }
   }
 
   return { ...syncMeta };
+}
+
+export async function verifyDriveBackup(
+  folderId: string,
+  clientId?: string
+): Promise<{
+  rootFiles: DriveVerifiedFile[];
+  backupFiles: DriveVerifiedFile[];
+}> {
+  if (clientId) {
+    await ensureValidAccessToken(clientId);
+  }
+  const qRoot = encodeURIComponent(`'${folderId}' in parents and trashed = false`);
+  const resRoot = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files?q=${qRoot}&fields=files(id,name,mimeType,modifiedTime,size,webViewLink)&supportsAllDrives=true&includeItemsFromAllDrives=true`
+  );
+  const rootJson = resRoot.ok
+    ? ((await resRoot.json()) as {
+        files?: {
+          id: string;
+          name: string;
+          mimeType?: string;
+          modifiedTime?: string;
+          size?: string;
+          webViewLink?: string;
+        }[];
+      })
+    : { files: [] };
+
+  const rawRoot = rootJson.files || [];
+  const rootFiles: DriveVerifiedFile[] = rawRoot
+    .filter((f) => f.mimeType !== "application/vnd.google-apps.folder")
+    .map((f) => ({
+      id: f.id,
+      name: f.name,
+      modifiedTime: f.modifiedTime || "",
+      sizeBytes: Number(f.size) || 0,
+      webViewLink: f.webViewLink,
+    }));
+
+  const backupsFolder = rawRoot.find(
+    (f) => f.name === "backups" && f.mimeType === "application/vnd.google-apps.folder"
+  );
+  let backupFiles: DriveVerifiedFile[] = [];
+  if (backupsFolder) {
+    const qBak = encodeURIComponent(`'${backupsFolder.id}' in parents and trashed = false`);
+    const resBak = await driveFetch(
+      `https://www.googleapis.com/drive/v3/files?q=${qBak}&orderBy=modifiedTime%20desc&pageSize=10&fields=files(id,name,modifiedTime,size,webViewLink)&supportsAllDrives=true&includeItemsFromAllDrives=true`
+    );
+    if (resBak.ok) {
+      const bakJson = (await resBak.json()) as {
+        files?: { id: string; name: string; modifiedTime?: string; size?: string; webViewLink?: string }[];
+      };
+      backupFiles = (bakJson.files || []).map((f) => ({
+        id: f.id,
+        name: f.name,
+        modifiedTime: f.modifiedTime || "",
+        sizeBytes: Number(f.size) || 0,
+        webViewLink: f.webViewLink,
+      }));
+    }
+  }
+
+  return { rootFiles, backupFiles };
 }
 
 export async function uploadFileToDrive(
