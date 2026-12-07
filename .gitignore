@@ -1,0 +1,14 @@
+node_modules/
+.next/
+out/
+build/
+data/
+*.xls
+*.xlsx
+*.csv
+.env
+.env.local
+.DS_Store
+Thumbs.db
+npm-debug.log*
+*.tsbuildinfo

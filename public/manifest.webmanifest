@@ -1,0 +1,25 @@
+{
+  "name": "CBRE — Edificio Centro Costanera",
+  "short_name": "CBRE Costanera",
+  "description": "Gestión financiera, conciliación bancaria y operaciones en terreno para Edificio Centro Costanera (CBRE).",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#012A2D",
+  "theme_color": "#003F2D",
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

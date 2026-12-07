@@ -1,0 +1,31 @@
+{
+  "name": "cbre-centro-costanera",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Sistema local de gestión financiera, conciliación bancaria y operaciones en terreno para CBRE - Edificio Centro Costanera",
+  "scripts": {
+    "dev": "next dev -p 3100 -H 0.0.0.0",
+    "build": "next build",
+    "build:pages": "node scripts/build-pages.mjs",
+    "start": "next start -p 3100 -H 0.0.0.0",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "lucide-react": "^0.511.0",
+    "next": "^15.3.3",
+    "qrcode": "^1.5.4",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.1.7",
+    "@types/node": "^22.15.21",
+    "@types/qrcode": "^1.5.5",
+    "@types/react": "^19.1.6",
+    "@types/react-dom": "^19.1.5",
+    "postcss": "^8.5.3",
+    "tailwindcss": "^4.1.7",
+    "typescript": "^5.8.3"
+  }
+}
