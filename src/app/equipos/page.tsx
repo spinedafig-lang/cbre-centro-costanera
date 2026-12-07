@@ -5,10 +5,13 @@ import Link from "next/link";
 import {
   CalendarRange,
   CheckCircle2,
+  Database,
   FileText,
   Plus,
   Printer,
   QrCode,
+  Search,
+  Trash2,
   Wrench,
 } from "lucide-react";
 import { useAppState } from "@/context/AppStateContext";
@@ -17,9 +20,11 @@ import {
   formatClp,
   formatDateCl,
   makeId,
+  normalizeText,
   todayIso,
 } from "@/lib/format";
 import { getEquipmentSemaphore } from "@/lib/legal";
+import { createCostaneraEquipmentCatalog } from "@/lib/costanera-equipment";
 import { uploadLocalFile } from "@/lib/upload-client";
 import { DriveFileLink } from "@/components/DriveMedia";
 import { EquipmentItem, EquipmentStatus, MaintenanceRecord } from "@/types/domain";
@@ -35,6 +40,9 @@ const SEMAPHORE_BADGE: Record<EquipmentStatus, string> = {
 export default function EquiposPage() {
   const { state, updateState } = useAppState();
   const [view, setView] = useState<"LISTA" | "GANTT">("LISTA");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [catFilter, setCatFilter] = useState("TODAS");
+  const [catalogMsg, setCatalogMsg] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
   const [qrItems, setQrItems] = useState<EquipmentItem[] | null>(null);
   const [maintTarget, setMaintTarget] = useState<EquipmentItem | null>(null);
@@ -73,6 +81,53 @@ export default function EquiposPage() {
     }
     return map;
   }, [todayRound]);
+
+  const categories = useMemo(() => {
+    const set = new Set(state.equipment.map((e) => e.categoria).filter(Boolean));
+    return ["TODAS", ...Array.from(set).sort()];
+  }, [state.equipment]);
+
+  const filteredEquipment = useMemo(() => {
+    const q = normalizeText(searchQuery);
+    return state.equipment.filter((eq) => {
+      if (catFilter !== "TODAS" && eq.categoria !== catFilter) return false;
+      if (!q) return true;
+      return normalizeText(
+        `${eq.nombre} ${eq.codigoQr} ${eq.categoria} ${eq.ubicacion} ${eq.empresaMantenedora}`
+      ).includes(q);
+    });
+  }, [state.equipment, searchQuery, catFilter]);
+
+  const handleLoadCatalog = async () => {
+    const catalog = createCostaneraEquipmentCatalog();
+    const existingKeys = new Set(
+      state.equipment.flatMap((e) => [e.codigoQr, normalizeText(e.nombre)])
+    );
+    const missing = catalog.filter(
+      (item) => !existingKeys.has(item.codigoQr) && !existingKeys.has(normalizeText(item.nombre))
+    );
+    if (missing.length === 0) {
+      setCatalogMsg("Todos los equipos del catálogo oficial (47) ya están cargados.");
+      setTimeout(() => setCatalogMsg(null), 3500);
+      return;
+    }
+    await updateState((prev) => ({
+      ...prev,
+      equipment: [...prev.equipment, ...missing],
+      auditLog: [
+        {
+          id: makeId("aud"),
+          timestamp: new Date().toISOString(),
+          modulo: "Equipos",
+          accion: "Carga Catálogo Centro Costanera",
+          detalle: `Se agregaron ${missing.length} equipo(s) del catálogo oficial.`,
+        },
+        ...prev.auditLog,
+      ],
+    }));
+    setCatalogMsg(`Se agregaron ${missing.length} equipo(s) nuevos del catálogo oficial.`);
+    setTimeout(() => setCatalogMsg(null), 4000);
+  };
 
   const handleAddEquipment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -178,12 +233,20 @@ export default function EquiposPage() {
           </button>
           <button
             type="button"
-            disabled={state.equipment.length === 0}
-            onClick={() => setQrItems(state.equipment)}
+            onClick={() => void handleLoadCatalog()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-[#003F2D] hover:bg-emerald-100"
+          >
+            <Database className="h-4 w-4 text-[#00A651]" />
+            Cargar Catálogo Edificio (47)
+          </button>
+          <button
+            type="button"
+            disabled={filteredEquipment.length === 0}
+            onClick={() => setQrItems(filteredEquipment)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
             <QrCode className="h-4 w-4 text-[#003F2D]" />
-            Imprimir Todos los QR
+            Imprimir QR ({filteredEquipment.length})
           </button>
           <button
             type="button"
@@ -211,6 +274,36 @@ export default function EquiposPage() {
           Ir a Ronda en Terreno →
         </Link>
       </div>
+
+      {/* Filtros y Búsqueda */}
+      <div className="no-print flex flex-wrap items-center gap-3">
+        <div className="relative min-w-[240px] flex-1">
+          <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+          <input
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Buscar equipo, código QR, torre, chiller, mantenedor..."
+            className="w-full rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-3 text-xs"
+          />
+        </div>
+        <select
+          value={catFilter}
+          onChange={(e) => setCatFilter(e.target.value)}
+          className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
+        >
+          {categories.map((c) => (
+            <option key={c} value={c}>
+              {c === "TODAS" ? `Todas las categorías (${state.equipment.length})` : c}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {catalogMsg && (
+        <div className="no-print rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-semibold text-[#003F2D]">
+          {catalogMsg}
+        </div>
+      )}
 
       {/* New Equipment Form */}
       {showNew && (
@@ -287,7 +380,7 @@ export default function EquiposPage() {
 
       {view === "LISTA" ? (
         <div className="no-print grid gap-4 md:grid-cols-2">
-          {state.equipment.map((eq) => {
+          {filteredEquipment.map((eq) => {
             const sem = getEquipmentSemaphore(eq, today);
             const rndStatus = todayRoundMap.get(eq.id);
             return (
@@ -345,6 +438,19 @@ export default function EquiposPage() {
                       <Wrench className="h-3.5 w-3.5" />
                       Registrar Mantención
                     </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void updateState((prev) => ({
+                          ...prev,
+                          equipment: prev.equipment.filter((x) => x.id !== eq.id),
+                        }))
+                      }
+                      className="rounded-lg border border-rose-200 p-1 text-rose-500 hover:bg-rose-50"
+                      title="Eliminar equipo"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
                   </div>
                 </div>
               </div>
@@ -368,7 +474,7 @@ export default function EquiposPage() {
               </tr>
             </thead>
             <tbody>
-              {state.equipment.map((eq) => {
+              {filteredEquipment.map((eq) => {
                 const sem = getEquipmentSemaphore(eq, today);
                 return (
                   <tr key={eq.id} className="border-t border-slate-100">

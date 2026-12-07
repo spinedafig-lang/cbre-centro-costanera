@@ -1,5 +1,6 @@
 import { AppState, BuildingProfile } from "@/types/domain";
 import { addDaysIso, currentPeriod, todayIso } from "./format";
+import { createCostaneraEquipmentCatalog } from "./costanera-equipment";
 
 export function createDefaultBuildingProfile(): BuildingProfile {
   return {
@@ -80,7 +81,7 @@ export function createInitialState(): AppState {
     receiptDrafts: [],
     expenses: [],
     monthlyClosures: [],
-    equipment: [],
+    equipment: createCostaneraEquipmentCatalog(),
     maintenances: [],
     rounds: [],
     tickets: [],
@@ -708,88 +709,47 @@ export function createDemoState(currentProfile?: BuildingProfile): AppState {
     },
   ];
 
-  const equipment = [
-    {
-      id: "eq_1",
-      codigoQr: "CBRE-CC-ASC01",
-      nombre: "Banco Ascensores Torre A (1 al 3)",
-      categoria: "Ascensores",
-      ubicacion: "Hall Central / Sala Máquinas Piso 16",
-      marca: "Schindler",
-      modelo: "5500 MRL",
-      numeroSerie: "SCH-5500-CC01",
-      empresaMantenedora: "Schindler Chile",
-      telefonoMantenedor: "+56 41 250 1100",
-      periodicidadDias: 30,
-      ultimaMantencionFecha: addDaysIso(today, -25),
-      proximaMantencionFecha: addDaysIso(today, 5),
-      estadoOperativo: "OPERATIVO" as const,
-      notas: "Revisión mensual obligatoria Ley 20.296.",
-    },
-    {
-      id: "eq_2",
-      codigoQr: "CBRE-CC-GEN01",
-      nombre: "Grupo Electrógeno 450 kVA",
-      categoria: "Generador Eléctrico",
-      ubicacion: "Subterráneo -2 / Sala Electrógeno",
-      marca: "Cummins",
-      modelo: "C450D5",
-      numeroSerie: "CUM-450-8821",
-      empresaMantenedora: "Energía Austral Ltda.",
-      telefonoMantenedor: "+56 41 288 4410",
-      periodicidadDias: 30,
-      ultimaMantencionFecha: addDaysIso(today, -36),
-      proximaMantencionFecha: addDaysIso(today, -6),
-      estadoOperativo: "OPERATIVO" as const,
-      notas: "Mantención vencida hace 6 días; coordinar prueba con carga.",
-    },
-    {
-      id: "eq_3",
-      codigoQr: "CBRE-CC-BOM01",
-      nombre: "Sala Bombas Agua Potable y Red Húmeda",
-      categoria: "Bombas y Estanques",
-      ubicacion: "Subterráneo -3",
-      marca: "Grundfos",
-      modelo: "Hydro MPC-E",
-      numeroSerie: "GRU-MPC-302",
-      empresaMantenedora: "Hidráulica Sur SpA",
-      telefonoMantenedor: "+56 41 233 9012",
-      periodicidadDias: 60,
-      ultimaMantencionFecha: addDaysIso(today, -20),
-      proximaMantencionFecha: addDaysIso(today, 40),
-      estadoOperativo: "OPERATIVO" as const,
-      notas: "Presión nominal 6.2 bar.",
-    },
-    {
-      id: "eq_4",
-      codigoQr: "CBRE-CC-HVAC01",
-      nombre: "Chiller y Climatización Torre B",
-      categoria: "Climatización / HVAC",
-      ubicacion: "Azotea Torre B",
-      marca: "Carrier",
-      modelo: "30XA-352",
-      numeroSerie: "CAR-30XA-912",
-      empresaMantenedora: "ClimaTech Concepción",
-      telefonoMantenedor: "+56 41 277 5500",
-      periodicidadDias: 90,
-      ultimaMantencionFecha: "",
-      proximaMantencionFecha: "",
-      estadoOperativo: "OPERATIVO" as const,
-      notas: "Equipo recién catastrado, pendiente programar primera mantención.",
-    },
-  ];
+  const equipment = createCostaneraEquipmentCatalog().map((eq) => {
+    if (eq.id === "eq_ta_a") {
+      return {
+        ...eq,
+        empresaMantenedora: "Schindler Chile",
+        ultimaMantencionFecha: addDaysIso(today, -25),
+        proximaMantencionFecha: addDaysIso(today, 5),
+        notas: "Revisión mensual obligatoria Ley 20.296.",
+      };
+    }
+    if (eq.id === "eq_generador") {
+      return {
+        ...eq,
+        empresaMantenedora: "Energía Austral Ltda.",
+        ultimaMantencionFecha: addDaysIso(today, -36),
+        proximaMantencionFecha: addDaysIso(today, -6),
+        notas: "Mantención vencida hace 6 días; coordinar prueba con carga.",
+      };
+    }
+    if (eq.id === "eq_sala_bombas") {
+      return {
+        ...eq,
+        empresaMantenedora: "Hidráulica Sur SpA",
+        ultimaMantencionFecha: addDaysIso(today, -20),
+        proximaMantencionFecha: addDaysIso(today, 10),
+      };
+    }
+    return eq;
+  });
 
   const maintenances = [
     {
       id: "mnt_1",
-      equipmentId: "eq_1",
-      equipmentName: "Banco Ascensores Torre A (1 al 3)",
+      equipmentId: "eq_ta_a",
+      equipmentName: "Ascensor Torre A - A",
       fecha: addDaysIso(today, -25),
       tecnico: "Marco Valdés",
       empresa: "Schindler Chile",
       costoClp: 925000,
       estadoResultante: "OPERATIVO" as const,
-      observaciones: "Lubricación de guías, chequeo frenos y puertas piso 1-15 sin observaciones.",
+      observaciones: "Lubricación de guías, chequeo frenos y puertas piso 1-17 sin observaciones.",
     },
   ];
 
@@ -799,41 +759,41 @@ export function createDemoState(currentProfile?: BuildingProfile): AppState {
       fecha: today,
       horaInicio: "09:15",
       horaFin: "",
-      inspector: "Carlos Mendoza (CBRE)",
+      inspector: "Rodrigo Operaciones (CBRE)",
       estadoGeneral: "EN_CURSO" as const,
       resumen: "Ronda matinal en curso.",
       items: [
         {
-          equipmentId: "eq_1",
-          equipmentName: "Banco Ascensores Torre A (1 al 3)",
-          ubicacion: "Hall Central / Sala Máquinas Piso 16",
+          equipmentId: "eq_ta_a",
+          equipmentName: "Ascensor Torre A - A",
+          ubicacion: "Torre A",
           status: "CONFORME" as const,
           observacion: "Nivelación y botoneras OK.",
           fotos: [],
           updatedAt: `${today}T09:20:00`,
         },
         {
-          equipmentId: "eq_2",
-          equipmentName: "Grupo Electrógeno 450 kVA",
-          ubicacion: "Subterráneo -2 / Sala Electrógeno",
+          equipmentId: "eq_generador",
+          equipmentName: "Generador",
+          ubicacion: "Sala Grupo Electrógeno",
           status: "OBSERVACION" as const,
           observacion: "Nivel de combustible al 75%, requiere mantención mensual vencida.",
           fotos: [],
           updatedAt: `${today}T09:28:00`,
         },
         {
-          equipmentId: "eq_3",
-          equipmentName: "Sala Bombas Agua Potable y Red Húmeda",
-          ubicacion: "Subterráneo -3",
+          equipmentId: "eq_sala_bombas",
+          equipmentName: "Sala de Bombas",
+          ubicacion: "Subterráneo",
           status: "PENDIENTE" as const,
           observacion: "",
           fotos: [],
           updatedAt: "",
         },
         {
-          equipmentId: "eq_4",
-          equipmentName: "Chiller y Climatización Torre B",
-          ubicacion: "Azotea Torre B",
+          equipmentId: "eq_ch_1",
+          equipmentName: "Chiller 1 (CH-01)",
+          ubicacion: "Sala de Bombas / Chiller",
           status: "PENDIENTE" as const,
           observacion: "",
           fotos: [],
@@ -874,10 +834,10 @@ export function createDemoState(currentProfile?: BuildingProfile): AppState {
   const workOrders = [
     {
       id: "ot_1",
-      titulo: "Mantención mensual vencida Grupo Electrógeno 450 kVA",
+      titulo: "Mantención mensual vencida Generador",
       descripcion: "Ejecutar prueba con carga, cambio filtro aceite y verificación batería.",
-      equipmentId: "eq_2",
-      equipmentName: "Grupo Electrógeno 450 kVA",
+      equipmentId: "eq_generador",
+      equipmentName: "Generador",
       prioridad: "URGENTE" as const,
       estado: "ABIERTA" as const,
       responsable: "Energía Austral Ltda.",
