@@ -24,7 +24,10 @@ import {
   todayIso,
 } from "@/lib/format";
 import { getEquipmentSemaphore } from "@/lib/legal";
-import { createCostaneraEquipmentCatalog } from "@/lib/costanera-equipment";
+import {
+  createCostaneraEquipmentCatalog,
+  formatFrequencyLabel,
+} from "@/lib/costanera-equipment";
 import { uploadLocalFile } from "@/lib/upload-client";
 import { DriveFileLink } from "@/components/DriveMedia";
 import { EquipmentItem, EquipmentStatus, MaintenanceRecord } from "@/types/domain";
@@ -100,32 +103,53 @@ export default function EquiposPage() {
 
   const handleLoadCatalog = async () => {
     const catalog = createCostaneraEquipmentCatalog();
+    const byQr = new Map(catalog.map((c) => [c.codigoQr, c]));
+    const byName = new Map(catalog.map((c) => [normalizeText(c.nombre), c]));
+
+    let updatedFreqs = 0;
+    const updatedExisting = state.equipment.map((eq) => {
+      const match = byQr.get(eq.codigoQr) || byName.get(normalizeText(eq.nombre));
+      if (!match || eq.periodicidadDias === match.periodicidadDias) return eq;
+      updatedFreqs++;
+      return {
+        ...eq,
+        periodicidadDias: match.periodicidadDias,
+        proximaMantencionFecha: eq.ultimaMantencionFecha
+          ? addDaysIso(eq.ultimaMantencionFecha, match.periodicidadDias)
+          : eq.proximaMantencionFecha,
+      };
+    });
+
     const existingKeys = new Set(
-      state.equipment.flatMap((e) => [e.codigoQr, normalizeText(e.nombre)])
+      updatedExisting.flatMap((e) => [e.codigoQr, normalizeText(e.nombre)])
     );
     const missing = catalog.filter(
       (item) => !existingKeys.has(item.codigoQr) && !existingKeys.has(normalizeText(item.nombre))
     );
-    if (missing.length === 0) {
-      setCatalogMsg("Todos los equipos del catálogo oficial (47) ya están cargados.");
+
+    if (missing.length === 0 && updatedFreqs === 0) {
+      setCatalogMsg(`Catálogo oficial al día (${catalog.length} equipos y frecuencias exactas).`);
       setTimeout(() => setCatalogMsg(null), 3500);
       return;
     }
+
     await updateState((prev) => ({
       ...prev,
-      equipment: [...prev.equipment, ...missing],
+      equipment: [...updatedExisting, ...missing],
       auditLog: [
         {
           id: makeId("aud"),
           timestamp: new Date().toISOString(),
           modulo: "Equipos",
-          accion: "Carga Catálogo Centro Costanera",
-          detalle: `Se agregaron ${missing.length} equipo(s) del catálogo oficial.`,
+          accion: "Sincronización Catálogo Centro Costanera",
+          detalle: `Agregados: ${missing.length}, frecuencias actualizadas: ${updatedFreqs}.`,
         },
         ...prev.auditLog,
       ],
     }));
-    setCatalogMsg(`Se agregaron ${missing.length} equipo(s) nuevos del catálogo oficial.`);
+    setCatalogMsg(
+      `Catálogo sincronizado: ${missing.length} agregado(s), ${updatedFreqs} frecuencia(s) actualizada(s).`
+    );
     setTimeout(() => setCatalogMsg(null), 4000);
   };
 
@@ -237,7 +261,7 @@ export default function EquiposPage() {
             className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-[#003F2D] hover:bg-emerald-100"
           >
             <Database className="h-4 w-4 text-[#00A651]" />
-            Cargar Catálogo Edificio (47)
+            Sincronizar Catálogo Edificio (52)
           </button>
           <button
             type="button"
@@ -419,7 +443,10 @@ export default function EquiposPage() {
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs">
                   <div className="text-slate-500 tabular-nums">
                     Última: {formatDateCl(eq.ultimaMantencionFecha)} · Próxima:{" "}
-                    <strong>{formatDateCl(eq.proximaMantencionFecha)}</strong> ({eq.periodicidadDias}d)
+                    <strong>{formatDateCl(eq.proximaMantencionFecha)}</strong> ·{" "}
+                    <span className="font-semibold text-[#003F2D]">
+                      {formatFrequencyLabel(eq.periodicidadDias)}
+                    </span>
                   </div>
                   <div className="flex gap-2">
                     <button
@@ -479,7 +506,9 @@ export default function EquiposPage() {
                 return (
                   <tr key={eq.id} className="border-t border-slate-100">
                     <td className="px-3 py-2 font-bold">{eq.nombre}</td>
-                    <td className="px-3 py-2 tabular-nums">Cada {eq.periodicidadDias} días</td>
+                    <td className="px-3 py-2 tabular-nums">
+                      {formatFrequencyLabel(eq.periodicidadDias)} ({eq.periodicidadDias}d)
+                    </td>
                     <td className="px-3 py-2 tabular-nums">{formatDateCl(eq.ultimaMantencionFecha)}</td>
                     <td className="px-3 py-2 font-semibold tabular-nums">
                       {formatDateCl(eq.proximaMantencionFecha)}
@@ -612,8 +641,15 @@ export default function EquiposPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl">
             <div className="border-b border-slate-200 pb-3">
-              <div className="text-xs font-black tracking-widest text-[#003F2D]">
-                CBRE · {state.buildingProfile.nombre.toUpperCase()}
+              <div className="flex items-center gap-2">
+                <img
+                  src={`${process.env.NEXT_PUBLIC_BASE_PATH || ""}/logo-cbre.png`}
+                  alt="CBRE"
+                  className="h-4 w-auto object-contain"
+                />
+                <span className="text-xs font-bold tracking-widest text-[#003F2D]">
+                  · {state.buildingProfile.nombre.toUpperCase()}
+                </span>
               </div>
               <h2 className="mt-1 text-lg font-bold text-slate-900">
                 Comprobante de Mantención Técnica

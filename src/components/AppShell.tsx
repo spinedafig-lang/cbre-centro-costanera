@@ -247,14 +247,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <div className="border-b border-white/10 px-5 py-4">
         <div className="flex items-center gap-3">
           {!logoFailed ? (
-            <img
-              src={`${BASE_PATH}/logo-cbre.png`}
-              alt="CBRE"
-              className="h-8 w-auto object-contain"
-              onError={() => setLogoFailed(true)}
-            />
+            <div className="flex shrink-0 items-center justify-center rounded-md bg-white px-2.5 py-1.5 shadow-xs">
+              <img
+                src={`${BASE_PATH}/logo-cbre.png`}
+                alt="CBRE"
+                className="h-5 w-auto object-contain"
+                onError={() => setLogoFailed(true)}
+              />
+            </div>
           ) : (
-            <div className="flex h-9 w-20 items-center justify-center rounded bg-[#003F2D] px-2 font-black tracking-[0.22em] text-[#17E88F] ring-1 ring-[#17E88F]/30">
+            <div className="flex h-8 w-20 items-center justify-center rounded bg-[#003F2D] px-2 font-black tracking-[0.22em] text-[#17E88F] ring-1 ring-[#17E88F]/30">
               CBRE
             </div>
           )}

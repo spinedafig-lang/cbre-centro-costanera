@@ -210,8 +210,15 @@ export default function ComitePage() {
           {/* Header Corporativo PDF */}
           <div className="flex flex-wrap items-center justify-between gap-4 border-b-2 border-[#003F2D] pb-4">
             <div>
-              <div className="text-xs font-black tracking-[0.25em] text-[#00A651]">
-                CBRE · PROPIEDAD INMOBILIARIA
+              <div className="flex items-center gap-2.5">
+                <img
+                  src={`${process.env.NEXT_PUBLIC_BASE_PATH || ""}/logo-cbre.png`}
+                  alt="CBRE"
+                  className="h-5 w-auto object-contain"
+                />
+                <span className="text-xs font-bold tracking-[0.2em] text-[#00A651]">
+                  · PROPIEDAD INMOBILIARIA
+                </span>
               </div>
               <h2 className="mt-1 text-2xl font-bold text-[#012A2D]">
                 Informe Ejecutivo Mensual — {state.buildingProfile.nombre}

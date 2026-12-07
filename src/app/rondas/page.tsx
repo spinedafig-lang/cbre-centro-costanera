@@ -418,8 +418,15 @@ export default function RondasPage() {
           {/* Printable Round Summary for PDF */}
           <div className="rounded-xl border border-slate-200 bg-white p-5">
             <div className="border-b border-slate-200 pb-2">
-              <div className="text-xs font-black tracking-widest text-[#003F2D]">
-                CBRE · {state.buildingProfile.nombre.toUpperCase()}
+              <div className="flex items-center gap-2">
+                <img
+                  src={`${process.env.NEXT_PUBLIC_BASE_PATH || ""}/logo-cbre.png`}
+                  alt="CBRE"
+                  className="h-4 w-auto object-contain"
+                />
+                <span className="text-xs font-bold tracking-widest text-[#003F2D]">
+                  · {state.buildingProfile.nombre.toUpperCase()}
+                </span>
               </div>
               <h3 className="text-base font-bold text-slate-900">
                 Informe de Ronda Operativa — {formatDateCl(activeRound.fecha)}

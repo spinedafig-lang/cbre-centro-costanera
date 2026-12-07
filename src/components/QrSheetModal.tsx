@@ -5,6 +5,8 @@ import QRCode from "qrcode";
 import { Printer, X } from "lucide-react";
 import { EquipmentItem } from "@/types/domain";
 
+const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH || "";
+
 interface QrSheetModalProps {
   items: EquipmentItem[];
   buildingName: string;
@@ -73,8 +75,11 @@ export function QrSheetModal({ items, buildingName, onClose }: QrSheetModalProps
               key={eq.id}
               className="print-break-avoid flex flex-col items-center rounded-xl border-2 border-[#003F2D] bg-white p-4 text-center"
             >
-              <div className="w-full rounded bg-[#012A2D] px-2 py-1 text-[10px] font-black tracking-[0.22em] text-[#17E88F]">
-                CBRE · {buildingName.toUpperCase()}
+              <div className="flex w-full items-center justify-between rounded bg-[#012A2D] px-2.5 py-1.5 text-[10px] font-bold tracking-wider text-white">
+                <span className="rounded bg-white px-1.5 py-0.5">
+                  <img src={`${BASE_PATH}/logo-cbre.png`} alt="CBRE" className="h-3 w-auto object-contain" />
+                </span>
+                <span className="truncate pl-2 text-[#17E88F]">{buildingName.toUpperCase()}</span>
               </div>
 
               <div className="relative my-3 h-40 w-40">
@@ -87,8 +92,8 @@ export function QrSheetModal({ items, buildingName, onClose }: QrSheetModalProps
                 )}
                 {/* Marca de agua centrada nivel H */}
                 <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                  <span className="rounded bg-white/95 px-1.5 py-0.5 text-[10px] font-black tracking-widest text-[#003F2D] ring-1 ring-[#003F2D]">
-                    CBRE
+                  <span className="rounded bg-white px-1.5 py-1 shadow-xs ring-1 ring-[#003F2D]">
+                    <img src={`${BASE_PATH}/logo-cbre.png`} alt="CBRE" className="h-3 w-auto object-contain" />
                   </span>
                 </div>
               </div>
